@@ -59,8 +59,9 @@ export function getEisenhowerQuadrant(importance = 'Medium', urgency = 'Medium',
 export function isTaskOverdue(task) {
   if (!task || !task.deadline || task.status === 'finished' || task.status === 'cancelled') return false;
   try {
-    const d = new Date(task.deadline);
-    return new Date() > d;
+    const d = typeof task.deadline === 'string' ? parseISO(task.deadline.split('T')[0]) : startOfDay(task.deadline);
+    const now = startOfDay(new Date());
+    return now.getTime() > d.getTime();
   } catch (e) {
     return false;
   }
@@ -69,10 +70,10 @@ export function isTaskOverdue(task) {
 export function isTaskDueSoon(task, daysThreshold = 7) {
   if (!task || !task.deadline || task.status === 'finished' || task.status === 'cancelled') return false;
   try {
-    const d = new Date(task.deadline);
-    const now = new Date();
-    const futureLimit = addDays(now, daysThreshold);
-    return d >= startOfDay(now) && d <= futureLimit;
+    const d = typeof task.deadline === 'string' ? parseISO(task.deadline.split('T')[0]) : startOfDay(task.deadline);
+    const now = startOfDay(new Date());
+    const diffDays = Math.round((d.getTime() - now.getTime()) / (1000 * 60 * 60 * 24));
+    return diffDays >= 0 && diffDays <= daysThreshold;
   } catch (e) {
     return false;
   }
@@ -86,7 +87,7 @@ export function isTaskDueSoon(task, daysThreshold = 7) {
 export function getDeadlineStatus(task) {
   if (!task || !task.deadline || task.status === 'finished' || task.status === 'cancelled') return null;
   try {
-    const d = startOfDay(new Date(task.deadline));
+    const d = typeof task.deadline === 'string' ? parseISO(task.deadline.split('T')[0]) : startOfDay(task.deadline);
     const now = startOfDay(new Date());
     const diffDays = Math.round((d.getTime() - now.getTime()) / (1000 * 60 * 60 * 24));
 

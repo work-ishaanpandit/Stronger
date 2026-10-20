@@ -1,13 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { format, subDays, addDays } from 'date-fns';
 import { getEisenhowerQuadrant, getDeadlineStatus, isTaskOverdue, isTaskDueSoon, filterTasks, QUADRANTS } from '../src/utils/eisenhower.js';
 import { compileSynthesisContext, generateLocalSynthesis } from '../src/utils/aiSynthesisEngine.js';
 
 test('Eisenhower deadline auto-movement', async (t) => {
   await t.test('Task due in 3 days with High importance moves to Do Now', () => {
-    const futureDate = new Date();
-    futureDate.setDate(futureDate.getDate() + 3);
-    const deadlineStr = futureDate.toISOString().split('T')[0];
+    const deadlineStr = format(addDays(new Date(), 3), 'yyyy-MM-dd');
 
     const task = {
       id: 'task-1',
@@ -24,9 +23,7 @@ test('Eisenhower deadline auto-movement', async (t) => {
   });
 
   await t.test('Task due in 5 days with Normal/Medium importance moves to Quick Action (delegate)', () => {
-    const futureDate = new Date();
-    futureDate.setDate(futureDate.getDate() + 5);
-    const deadlineStr = futureDate.toISOString().split('T')[0];
+    const deadlineStr = format(addDays(new Date(), 5), 'yyyy-MM-dd');
 
     const task = {
       id: 'task-2',
@@ -43,9 +40,7 @@ test('Eisenhower deadline auto-movement', async (t) => {
   });
 
   await t.test('Overdue task with Low importance moves to Quick Action (delegate)', () => {
-    const pastDate = new Date();
-    pastDate.setDate(pastDate.getDate() - 2);
-    const deadlineStr = pastDate.toISOString().split('T')[0];
+    const deadlineStr = format(subDays(new Date(), 2), 'yyyy-MM-dd');
 
     const task = {
       id: 'task-3',
@@ -62,9 +57,7 @@ test('Eisenhower deadline auto-movement', async (t) => {
   });
 
   await t.test('Task due in 14 days retains original schedule quadrant', () => {
-    const futureDate = new Date();
-    futureDate.setDate(futureDate.getDate() + 14);
-    const deadlineStr = futureDate.toISOString().split('T')[0];
+    const deadlineStr = format(addDays(new Date(), 14), 'yyyy-MM-dd');
 
     const task = {
       id: 'task-4',
@@ -83,9 +76,7 @@ test('Eisenhower deadline auto-movement', async (t) => {
 
 test('getDeadlineStatus metrics and formatting', async (t) => {
   await t.test('Calculates exact days overdue', () => {
-    const pastDate = new Date();
-    pastDate.setDate(pastDate.getDate() - 3);
-    const deadlineStr = pastDate.toISOString().split('T')[0];
+    const deadlineStr = format(subDays(new Date(), 3), 'yyyy-MM-dd');
 
     const status = getDeadlineStatus({ deadline: deadlineStr, status: 'pending' });
     assert.ok(status);
@@ -95,7 +86,7 @@ test('getDeadlineStatus metrics and formatting', async (t) => {
   });
 
   await t.test('Calculates due today', () => {
-    const todayStr = new Date().toISOString().split('T')[0];
+    const todayStr = format(new Date(), 'yyyy-MM-dd');
     const status = getDeadlineStatus({ deadline: todayStr, status: 'pending' });
     assert.ok(status);
     assert.equal(status.isOverdue, false);
@@ -104,9 +95,7 @@ test('getDeadlineStatus metrics and formatting', async (t) => {
   });
 
   await t.test('Calculates exact days left within week', () => {
-    const futureDate = new Date();
-    futureDate.setDate(futureDate.getDate() + 4);
-    const deadlineStr = futureDate.toISOString().split('T')[0];
+    const deadlineStr = format(addDays(new Date(), 4), 'yyyy-MM-dd');
 
     const status = getDeadlineStatus({ deadline: deadlineStr, status: 'pending' });
     assert.ok(status);
@@ -117,7 +106,7 @@ test('getDeadlineStatus metrics and formatting', async (t) => {
 });
 
 test('AI Synthesis Engine includes daily logs, study blocks, and task notes', async (t) => {
-  const todayStr = new Date().toISOString().split('T')[0];
+  const todayStr = format(new Date(), 'yyyy-MM-dd');
 
   const mockStoreState = {
     dailyLogs: {
@@ -180,9 +169,7 @@ test('AI Synthesis Engine includes daily logs, study blocks, and task notes', as
   assert.ok(context1d.logs[0].highlight.includes('Laplace transforms'));
 
   // 2. By default, daily synthesis targets T-1 day (yesterday)
-  const pastDate = new Date();
-  pastDate.setDate(pastDate.getDate() - 1);
-  const yesterdayStr = pastDate.toISOString().split('T')[0];
+  const yesterdayStr = format(subDays(new Date(), 1), 'yyyy-MM-dd');
 
   const defaultDaily = compileSynthesisContext(mockStoreState, 'daily');
   assert.equal(defaultDaily.targetDateStr, yesterdayStr);

@@ -11,6 +11,7 @@ let globalIsDragging = false;
 
 export default function TaskBasket() {
   const storeTasks = useStore((s) => s.tasks); // Subscribe to store tasks for instant UI updates
+  const coreDisciplines = useStore((s) => s.coreDisciplines);
   const getTaskBasket = useStore((s) => s.getTaskBasket);
   const getArchivedTasks = useStore((s) => s.getArchivedTasks);
   const assignTaskToToday = useStore((s) => s.assignTaskToToday);
@@ -57,8 +58,6 @@ export default function TaskBasket() {
 
     return { total, inbox, overdue, dueSoon, important, impUrg, archived: archivedTasks.length };
   }, [allBasketTasks, archivedTasks]);
-
-  const coreDisciplines = useStore((s) => s.coreDisciplines);
 
   // Filtered & sorted task list
   const processedTasks = useMemo(() => {

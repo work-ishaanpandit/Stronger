@@ -40,6 +40,16 @@ export function compileSynthesisContext(storeState, timeView = 'weekly', referen
     studyPhases = {},
   } = storeState;
 
+  const toLocalDateStr = (val) => {
+    if (!val) return null;
+    if (/^\d{4}-\d{2}-\d{2}$/.test(val)) return val;
+    try {
+      return format(parseISO(val), 'yyyy-MM-dd');
+    } catch (e) {
+      return val.split('T')[0];
+    }
+  };
+
   // 1. Filter Daily Logs for the window
   const relevantLogs = [];
   Object.entries(dailyLogs).forEach(([date, log]) => {
@@ -64,10 +74,12 @@ export function compileSynthesisContext(storeState, timeView = 'weekly', referen
     (taskList || []).forEach((t) => {
       if (!t || t.status === 'cancelled') return;
 
-      const taskDate = t.logDate || t.plannedDate || (dKey && /^\d{4}-\d{2}-\d{2}$/.test(dKey) ? dKey : null) || (t.createdAt ? t.createdAt.split('T')[0] : null);
+      const taskDate = t.logDate || t.plannedDate || (dKey && /^\d{4}-\d{2}-\d{2}$/.test(dKey) ? dKey : null) || toLocalDateStr(t.createdAt);
       const isDateInRange = taskDate && taskDate >= startDateStr && taskDate <= endDateStr;
-      const isCompletedRecently = t.completedAt && t.completedAt.split('T')[0] >= startDateStr && t.completedAt.split('T')[0] <= endDateStr;
-      const hasRecentDeadline = t.deadline && t.deadline.split('T')[0] >= startDateStr && t.deadline.split('T')[0] <= endDateStr;
+      const completedDate = toLocalDateStr(t.completedAt);
+      const isCompletedRecently = completedDate && completedDate >= startDateStr && completedDate <= endDateStr;
+      const deadlineDate = toLocalDateStr(t.deadline);
+      const hasRecentDeadline = deadlineDate && deadlineDate >= startDateStr && deadlineDate <= endDateStr;
 
       // Include task if it was scheduled, completed, or active in this window
       if (isDateInRange || isCompletedRecently || hasRecentDeadline) {
@@ -97,7 +109,7 @@ export function compileSynthesisContext(storeState, timeView = 'weekly', referen
   let focusRatingCount = 0;
 
   Object.values(studySessions).forEach((session) => {
-    const sessionDate = session.date || (session.startedAt ? session.startedAt.split('T')[0] : (session.createdAt ? session.createdAt.split('T')[0] : null));
+    const sessionDate = session.date || toLocalDateStr(session.startedAt) || toLocalDateStr(session.createdAt);
     if (sessionDate && sessionDate >= startDateStr && sessionDate <= endDateStr) {
       relevantSessions.push({
         id: session.id,
