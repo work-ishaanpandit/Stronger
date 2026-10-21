@@ -85,15 +85,15 @@ export default function TaskDetailModal({ task, onClose, onEdit }) {
           }}>
             <div>
               <div className="text-xs text-tertiary">Importance</div>
-              <div className="font-semibold text-sm">{task.importance || 'Medium'}</div>
+              <div className="font-semibold text-sm">{(task.importance || 'Low').toLowerCase() === 'high' ? 'High' : 'Low'}</div>
             </div>
             <div>
               <div className="text-xs text-tertiary">Urgency</div>
-              <div className="font-semibold text-sm">{task.urgency || 'Medium'}</div>
+              <div className="font-semibold text-sm">{(task.urgency || 'Low').toLowerCase() === 'high' ? 'High' : 'Low'}</div>
             </div>
             <div>
               <div className="text-xs text-tertiary">Priority</div>
-              <div className="font-semibold text-sm">{task.priority || 'Medium'}</div>
+              <div className="font-semibold text-sm">{(task.priority || 'Low').toLowerCase() === 'high' ? 'High' : 'Low'}</div>
             </div>
             <div>
               <div className="text-xs text-tertiary">Estimated Duration</div>

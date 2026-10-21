@@ -20,9 +20,9 @@ const DEFAULT_TASK = {
   weight: 1,
   damage: 50,
   recurrence: 'none',
-  importance: 'Medium',
-  urgency: 'Medium',
-  priority: 'Medium',
+  importance: 'Low',
+  urgency: 'Low',
+  priority: 'Low',
   deadline: '',
   estimatedDuration: '',
   notes: '',
@@ -50,9 +50,9 @@ export default function TaskCreationSheet({ date, task = null, onClose }) {
     weight:           task.weight ?? 1,
     damage:           task.damage ?? 50,
     recurrence:       task.recurrence ?? 'none',
-    importance:       task.importance ?? 'Medium',
-    urgency:          task.urgency ?? 'Medium',
-    priority:         task.priority ?? 'Medium',
+    importance:       (task.importance && task.importance.toLowerCase() === 'high') ? 'High' : 'Low',
+    urgency:          (task.urgency && task.urgency.toLowerCase() === 'high') ? 'High' : 'Low',
+    priority:         (task.priority && task.priority.toLowerCase() === 'high') ? 'High' : 'Low',
     deadline:         task.deadline ? new Date(task.deadline).toISOString().slice(0, 16) : '',
     estimatedDuration:task.estimatedDuration ?? '',
     notes:            task.notes ?? task.auditNotes ?? '',
@@ -183,7 +183,6 @@ export default function TaskCreationSheet({ date, task = null, onClose }) {
                 onChange={(e) => set('importance', e.target.value)}
               >
                 <option value="High">High</option>
-                <option value="Medium">Medium</option>
                 <option value="Low">Low</option>
               </select>
             </div>
@@ -197,7 +196,6 @@ export default function TaskCreationSheet({ date, task = null, onClose }) {
                 onChange={(e) => set('urgency', e.target.value)}
               >
                 <option value="High">High</option>
-                <option value="Medium">Medium</option>
                 <option value="Low">Low</option>
               </select>
             </div>

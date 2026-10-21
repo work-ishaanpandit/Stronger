@@ -51,9 +51,9 @@ export default function TaskBasket() {
     const inbox = allBasketTasks.filter((t) => !t.logDate && !t.plannedDate).length;
     const overdue = allBasketTasks.filter((t) => isTaskOverdue(t)).length;
     const dueSoon = allBasketTasks.filter((t) => isTaskDueSoon(t, 7)).length;
-    const important = allBasketTasks.filter((t) => (t.importance || 'Medium').toLowerCase() === 'high').length;
+    const important = allBasketTasks.filter((t) => (t.importance || 'Low').toLowerCase() === 'high').length;
     const impUrg = allBasketTasks.filter(
-      (t) => (t.importance || 'Medium').toLowerCase() === 'high' && (t.urgency || 'Medium').toLowerCase() === 'high'
+      (t) => (t.importance || 'Low').toLowerCase() === 'high' && (t.urgency || 'Low').toLowerCase() === 'high'
     ).length;
 
     return { total, inbox, overdue, dueSoon, important, impUrg, archived: archivedTasks.length };
@@ -88,8 +88,8 @@ export default function TaskBasket() {
 
   // Move task to a different quadrant (drag & drop handler / quick shift)
   const handleMoveToQuadrant = (task, targetKey) => {
-    let newImp = 'Medium';
-    let newUrg = 'Medium';
+    let newImp = 'Low';
+    let newUrg = 'Low';
 
     if (targetKey === 'do_now') { newImp = 'High'; newUrg = 'High'; }
     else if (targetKey === 'schedule') { newImp = 'High'; newUrg = 'Low'; }
@@ -224,7 +224,6 @@ export default function TaskBasket() {
               >
                 <option value="all">Priority: All</option>
                 <option value="high">High</option>
-                <option value="medium">Medium</option>
                 <option value="low">Low</option>
               </select>
 

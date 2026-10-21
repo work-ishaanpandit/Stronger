@@ -22,13 +22,13 @@ test('Eisenhower deadline auto-movement', async (t) => {
     assert.equal(q.label, 'Do Now');
   });
 
-  await t.test('Task due in 5 days with Normal/Medium importance moves to Quick Action (delegate)', () => {
+  await t.test('Task due in 5 days with Low importance moves to Quick Action (delegate)', () => {
     const deadlineStr = format(addDays(new Date(), 5), 'yyyy-MM-dd');
 
     const task = {
       id: 'task-2',
       name: 'Send feedback email',
-      importance: 'Medium',
+      importance: 'Low',
       urgency: 'Low',
       deadline: deadlineStr,
       status: 'pending'

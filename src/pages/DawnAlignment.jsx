@@ -63,13 +63,13 @@ export default function DawnAlignment() {
     // If High Importance -> Do Now
     // If Not High Importance -> Quick Action
     const dueThisWeek = uncommitted.filter((t) => isTaskDueSoon(t, 7) && !overdue.some((o) => o.id === t.id));
-    const dueThisWeekDoNow = dueThisWeek.filter((t) => (t.importance || 'Medium').toLowerCase() === 'high');
-    const dueThisWeekQuickAction = dueThisWeek.filter((t) => (t.importance || 'Medium').toLowerCase() !== 'high');
+    const dueThisWeekDoNow = dueThisWeek.filter((t) => (t.importance || 'Low').toLowerCase() === 'high');
+    const dueThisWeekQuickAction = dueThisWeek.filter((t) => (t.importance || 'Low').toLowerCase() !== 'high');
 
     // 3. Other tasks marked Important & Urgent without a deadline or deadline > 7 days
     const otherImpUrg = uncommitted.filter(
-      (t) => (t.importance || 'Medium').toLowerCase() === 'high' && 
-             (t.urgency || 'Medium').toLowerCase() === 'high' && 
+      (t) => (t.importance || 'Low').toLowerCase() === 'high' && 
+             (t.urgency || 'Low').toLowerCase() === 'high' && 
              !overdue.some((o) => o.id === t.id) &&
              !dueThisWeek.some((d) => d.id === t.id)
     );

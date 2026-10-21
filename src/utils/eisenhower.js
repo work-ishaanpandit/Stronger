@@ -39,7 +39,7 @@ export const QUADRANTS = {
   },
 };
 
-export function getEisenhowerQuadrant(importance = 'Medium', urgency = 'Medium', task = null) {
+export function getEisenhowerQuadrant(importance = 'Low', urgency = 'Low', task = null) {
   let isHighImp = String(importance).toLowerCase() === 'high';
   let isHighUrg = String(urgency).toLowerCase() === 'high';
 
@@ -147,7 +147,7 @@ export function filterTasks(taskList = [], { filter = 'all', category = 'all', p
     if (category !== 'all' && t.tag !== category) return false;
 
     // Priority filter
-    if (priority !== 'all' && (t.priority || 'Medium').toLowerCase() !== priority.toLowerCase()) return false;
+    if (priority !== 'all' && (t.priority || 'Low').toLowerCase() !== priority.toLowerCase()) return false;
 
     // Primary Tab/Status filter
     if (filter === 'inbox') {
@@ -166,14 +166,14 @@ export function filterTasks(taskList = [], { filter = 'all', category = 'all', p
       return t.status === 'finished';
     }
     if (filter === 'important') {
-      return (t.importance || 'Medium').toLowerCase() === 'high';
+      return (t.importance || 'Low').toLowerCase() === 'high';
     }
     if (filter === 'urgent') {
-      return (t.urgency || 'Medium').toLowerCase() === 'high' || isTaskDueSoon(t, 7) || isTaskOverdue(t);
+      return (t.urgency || 'Low').toLowerCase() === 'high' || isTaskDueSoon(t, 7) || isTaskOverdue(t);
     }
     if (filter === 'important_urgent') {
-      const isHighImp = (t.importance || 'Medium').toLowerCase() === 'high';
-      const isHighUrg = (t.urgency || 'Medium').toLowerCase() === 'high' || isTaskDueSoon(t, 7) || isTaskOverdue(t);
+      const isHighImp = (t.importance || 'Low').toLowerCase() === 'high';
+      const isHighUrg = (t.urgency || 'Low').toLowerCase() === 'high' || isTaskDueSoon(t, 7) || isTaskOverdue(t);
       return isHighImp && isHighUrg;
     }
 
@@ -183,7 +183,7 @@ export function filterTasks(taskList = [], { filter = 'all', category = 'all', p
 
 export function sortTasks(taskList = [], sortBy = 'created', sortAsc = false) {
   const copy = [...taskList];
-  const priorityWeight = { high: 3, medium: 2, low: 1 };
+  const priorityWeight = { high: 2, low: 1, medium: 1 };
 
   return copy.sort((a, b) => {
     let result = 0;
@@ -192,16 +192,16 @@ export function sortTasks(taskList = [], sortBy = 'created', sortAsc = false) {
       const dateB = b.deadline ? new Date(b.deadline).getTime() : 9999999999999;
       result = dateA - dateB;
     } else if (sortBy === 'priority') {
-      const wA = priorityWeight[(a.priority || 'medium').toLowerCase()] || 2;
-      const wB = priorityWeight[(b.priority || 'medium').toLowerCase()] || 2;
+      const wA = priorityWeight[(a.priority || 'low').toLowerCase()] || 1;
+      const wB = priorityWeight[(b.priority || 'low').toLowerCase()] || 1;
       result = wB - wA;
     } else if (sortBy === 'importance') {
-      const wA = priorityWeight[(a.importance || 'medium').toLowerCase()] || 2;
-      const wB = priorityWeight[(b.importance || 'medium').toLowerCase()] || 2;
+      const wA = priorityWeight[(a.importance || 'low').toLowerCase()] || 1;
+      const wB = priorityWeight[(b.importance || 'low').toLowerCase()] || 1;
       result = wB - wA;
     } else if (sortBy === 'urgency') {
-      const wA = priorityWeight[(a.urgency || 'medium').toLowerCase()] || 2;
-      const wB = priorityWeight[(b.urgency || 'medium').toLowerCase()] || 2;
+      const wA = priorityWeight[(a.urgency || 'low').toLowerCase()] || 1;
+      const wB = priorityWeight[(b.urgency || 'low').toLowerCase()] || 1;
       result = wB - wA;
     } else if (sortBy === 'weight') {
       result = (b.weight || 1) - (a.weight || 1);

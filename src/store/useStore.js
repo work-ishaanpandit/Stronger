@@ -41,6 +41,7 @@ const getUser = async () => {
 // ─────────────────────────────────────────────────────────────────────────────
 
 const todayStr = () => format(new Date(), 'yyyy-MM-dd');
+const sanitizeBinaryLevel = (val) => (String(val || '').toLowerCase() === 'high' ? 'High' : 'Low');
 
 const useStore = create(
   persist(
@@ -252,9 +253,9 @@ const useStore = create(
 
             // Eisenhower & Basket fields: use DB if present, fallback to local match state
             deadline: t.deadline !== undefined && t.deadline !== null ? t.deadline : (localMatch?.deadline || null),
-            importance: t.importance || localMatch?.importance || 'Medium',
-            urgency: t.urgency || localMatch?.urgency || 'Medium',
-            priority: t.priority || localMatch?.priority || 'Medium',
+            importance: sanitizeBinaryLevel(t.importance || localMatch?.importance),
+            urgency: sanitizeBinaryLevel(t.urgency || localMatch?.urgency),
+            priority: sanitizeBinaryLevel(t.priority || localMatch?.priority),
             estimatedDuration: t.estimated_duration !== undefined && t.estimated_duration !== null ? t.estimated_duration : (localMatch?.estimatedDuration || null),
             notes: t.notes !== undefined && t.notes !== null ? t.notes : (localMatch?.notes || null),
             createdAt: t.created_at !== undefined && t.created_at !== null ? t.created_at : (localMatch?.createdAt || null),
@@ -288,6 +289,27 @@ const useStore = create(
             mergedTasks[d] = [...(mergedTasks[d] ?? []), ...newlyAdded];
           }
         });
+
+        // Ensure all tasks have binary High/Low importance, urgency, and priority
+        Object.keys(mergedTasks).forEach((d) => {
+          mergedTasks[d] = (mergedTasks[d] || []).map((task) => ({
+            ...task,
+            importance: sanitizeBinaryLevel(task.importance),
+            urgency: sanitizeBinaryLevel(task.urgency),
+            priority: sanitizeBinaryLevel(task.priority),
+          }));
+        });
+
+        // Background migration: convert any lingering 'Medium' records in Supabase to 'Low'
+        (async () => {
+          try {
+            await supabase.from('tasks').update({ importance: 'Low' }).eq('user_id', user.id).ilike('importance', 'medium');
+            await supabase.from('tasks').update({ urgency: 'Low' }).eq('user_id', user.id).ilike('urgency', 'medium');
+            await supabase.from('tasks').update({ priority: 'Low' }).eq('user_id', user.id).ilike('priority', 'medium');
+          } catch (e) {
+            // Ignored if columns not yet present in remote DB
+          }
+        })();
 
         const coreDiscList = cdRes.data || [];
         const calendarToken = profileRes.data?.calendar_token ?? null;
@@ -484,9 +506,9 @@ const useStore = create(
             audit_notes: task.auditNotes || '',
             postponed_to_date: cleanPostponedDate,
             deadline: task.deadline || null,
-            importance: task.importance || 'Medium',
-            urgency: task.urgency || 'Medium',
-            priority: task.priority || 'Medium',
+            importance: sanitizeBinaryLevel(task.importance),
+            urgency: sanitizeBinaryLevel(task.urgency),
+            priority: sanitizeBinaryLevel(task.priority),
             estimated_duration: task.estimatedDuration || null,
             notes: task.notes || null,
             created_at: task.createdAt || new Date().toISOString(),
@@ -941,9 +963,9 @@ const useStore = create(
         const isBasketTask = task.isBasketTask ?? (!cleanDate);
         const isDayOnly = task.isDayOnly ?? (!!cleanDate);
         const fullTask = {
-          importance: 'Medium',
-          urgency: 'Medium',
-          priority: 'Medium',
+          importance: sanitizeBinaryLevel(task.importance),
+          urgency: sanitizeBinaryLevel(task.urgency),
+          priority: sanitizeBinaryLevel(task.priority),
           createdAt: new Date().toISOString(),
           ...task,
           id,
@@ -970,6 +992,10 @@ const useStore = create(
       updateTask: (date, taskId, updates) => {
         const cleanDate = (date && date !== 'unassigned') ? date : null;
         const dKey = cleanDate || 'unassigned';
+        const cleanUpdates = { ...updates };
+        if (cleanUpdates.importance !== undefined) cleanUpdates.importance = sanitizeBinaryLevel(cleanUpdates.importance);
+        if (cleanUpdates.urgency !== undefined) cleanUpdates.urgency = sanitizeBinaryLevel(cleanUpdates.urgency);
+        if (cleanUpdates.priority !== undefined) cleanUpdates.priority = sanitizeBinaryLevel(cleanUpdates.priority);
         let taskToSync = null;
 
         set((state) => {
@@ -979,7 +1005,7 @@ const useStore = create(
           if (foundInDKey) {
             const updatedTasks = (state.tasks[dKey] ?? []).map(t => {
               if (t.id !== taskId) return t;
-              const updated = { ...t, ...updates };
+              const updated = { ...t, ...cleanUpdates };
               taskToSync = updated;
               return updated;
             });
@@ -989,7 +1015,7 @@ const useStore = create(
               if ((tList ?? []).some(t => t && t.id === taskId)) {
                 newTasks[k] = tList.map(t => {
                   if (t.id !== taskId) return t;
-                  const updated = { ...t, ...updates };
+                  const updated = { ...t, ...cleanUpdates };
                   taskToSync = updated;
                   return updated;
                 });
@@ -1428,6 +1454,31 @@ const useStore = create(
     {
       name: 'stronger-storage',
       storage: createJSONStorage(() => localStorage),
+      onRehydrateStorage: () => (state) => {
+        if (!state || !state.tasks) return;
+        let changed = false;
+        const newTasks = {};
+        for (const [k, list] of Object.entries(state.tasks)) {
+          if (!Array.isArray(list)) {
+            newTasks[k] = list;
+            continue;
+          }
+          newTasks[k] = list.map((t) => {
+            if (!t) return t;
+            const newImp = sanitizeBinaryLevel(t.importance);
+            const newUrg = sanitizeBinaryLevel(t.urgency);
+            const newPri = sanitizeBinaryLevel(t.priority);
+            if (t.importance !== newImp || t.urgency !== newUrg || t.priority !== newPri) {
+              changed = true;
+              return { ...t, importance: newImp, urgency: newUrg, priority: newPri };
+            }
+            return t;
+          });
+        }
+        if (changed) {
+          state.tasks = newTasks;
+        }
+      },
     }
   )
 );

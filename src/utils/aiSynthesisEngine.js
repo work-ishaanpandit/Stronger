@@ -90,8 +90,8 @@ export function compileSynthesisContext(storeState, timeView = 'weekly', referen
           date: taskDate || 'unassigned',
           tag: t.tag || '',
           type: t.type || 'normal',
-          importance: t.importance || 'Medium',
-          urgency: t.urgency || 'Medium',
+          importance: (t.importance && t.importance.toLowerCase() === 'high') ? 'High' : 'Low',
+          urgency: (t.urgency && t.urgency.toLowerCase() === 'high') ? 'High' : 'Low',
           notes: t.notes || '', // Crucial: in-task notes
           auditNotes: t.auditNotes || '',
           deadline: t.deadline || null,
