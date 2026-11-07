@@ -116,7 +116,9 @@ export const createStudySlice = (set, get) => ({
       .filter((p) => p.blockId === latestBlock.id)
       .sort((a, b) => new Date(a.startedAt).getTime() - new Date(b.startedAt).getTime());
 
-    const activePhase = blockPhases.find((p) => p.status === 'in_progress');
+    // Pick the LATEST in_progress phase (never pick an earlier phase if recall or break was started!)
+    const activePhases = blockPhases.filter((p) => p.status === 'in_progress');
+    const activePhase = activePhases.length > 0 ? activePhases[activePhases.length - 1] : null;
 
     if (activePhase) {
       set({
@@ -412,8 +414,10 @@ export const createStudySlice = (set, get) => ({
       }));
 
       if (user) {
-        get().syncStudyPhaseToSupabase(completedWorkPhase);
-        get().syncStudyPhaseToSupabase(recallPhase);
+        Promise.all([
+          get().syncStudyPhaseToSupabase(completedWorkPhase),
+          get().syncStudyPhaseToSupabase(recallPhase),
+        ]).catch((err) => console.warn('Background sync error in recall transition:', err));
       }
     } catch (err) {
       console.error('Error advancing to recall:', err);
@@ -498,14 +502,20 @@ export const createStudySlice = (set, get) => ({
         },
         activeStudyPhaseId: breakPhaseId,
         studyWorkflowStep: 'break',
+        studyDrafts: {
+          ...state.studyDrafts,
+          recall: { done: '', next: '', focus: null },
+        },
         studySyncStatus: user ? 'synced' : 'local_only',
         isTransitioning: false,
       }));
 
       if (user) {
-        get().syncStudyPhaseToSupabase(completedRecallPhase);
-        get().syncStudyBlockToSupabase(updatedBlock);
-        get().syncStudyPhaseToSupabase(breakPhase);
+        Promise.all([
+          get().syncStudyPhaseToSupabase(completedRecallPhase),
+          get().syncStudyBlockToSupabase(updatedBlock),
+          get().syncStudyPhaseToSupabase(breakPhase),
+        ]).catch((err) => console.warn('Background sync error in break transition:', err));
       }
     } catch (err) {
       console.error('Error saving recall & starting break:', err);
@@ -592,8 +602,10 @@ export const createStudySlice = (set, get) => ({
       }));
 
       if (user) {
-        get().syncStudyPhaseToSupabase(completedBreakPhase);
-        get().syncStudyBlockToSupabase(nextBlock);
+        Promise.all([
+          get().syncStudyPhaseToSupabase(completedBreakPhase),
+          get().syncStudyBlockToSupabase(nextBlock),
+        ]).catch((err) => console.warn('Background sync error in returnToPlan:', err));
       }
     } catch (err) {
       console.error('Error returning to plan:', err);
@@ -697,9 +709,11 @@ export const createStudySlice = (set, get) => ({
       }));
 
       if (user) {
-        get().syncStudySessionToSupabase(endedSession);
-        Object.values(blockUpdates).forEach((b) => get().syncStudyBlockToSupabase(b));
-        Object.values(phaseUpdates).forEach((p) => get().syncStudyPhaseToSupabase(p));
+        Promise.all([
+          get().syncStudySessionToSupabase(endedSession),
+          ...Object.values(blockUpdates).map((b) => get().syncStudyBlockToSupabase(b)),
+          ...Object.values(phaseUpdates).map((p) => get().syncStudyPhaseToSupabase(p)),
+        ]).catch((err) => console.warn('Background sync error in endStudySession:', err));
       }
     } catch (err) {
       console.error('Error ending study session:', err);

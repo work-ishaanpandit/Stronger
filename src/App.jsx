@@ -42,8 +42,8 @@ export default function App() {
 
     const doFetch = () => {
       const now = Date.now();
-      // Skip if a fetch happened within the last 60 seconds
-      if (now - lastFetchedAt.current < 60_000) return;
+      // Skip if a fetch happened within the last 120 seconds
+      if (now - lastFetchedAt.current < 120_000) return;
       lastFetchedAt.current = now;
       fetchFromSupabase().then(() => setLoading(false));
     };
@@ -63,12 +63,10 @@ export default function App() {
     const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
       setSession(session);
       if (session) {
-        // Only refetch on genuine auth events (sign-in / token refresh),
-        // not on every visibility change or reconnect
-        if (_event === 'SIGNED_IN' || _event === 'TOKEN_REFRESHED') {
+        if (_event === 'SIGNED_IN') {
           doFetch();
         }
-      } else {
+      } else if (_event === 'SIGNED_OUT') {
         useStore.getState().resetStore();
       }
     });
@@ -81,21 +79,27 @@ export default function App() {
         'postgres_changes',
         { event: '*', schema: 'public' },
         (payload) => {
-          // Skip realtime-triggered refetches when tab is not visible
+          // Skip realtime-triggered refetches when tab is not visible or actively in study session
           if (document.visibilityState !== 'visible') return;
+          const isStudying = useStore.getState().activeStudySessionId && useStore.getState().studyWorkflowStep !== 'setup';
+          if (isStudying) return;
+
           console.log('Realtime database sync trigger received:', payload.table);
           if (debounceTimeout) clearTimeout(debounceTimeout);
           debounceTimeout = setTimeout(() => {
             doFetch();
-          }, 1000); // 1-second debounce to batch multiple updates
+          }, 2000);
         }
       )
       .subscribe();
 
-    // 4. When the tab regains focus, do a single stale-check refetch
+    // 4. When the tab regains focus, do a single stale-check refetch (only when idle, not mid-study)
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'visible') {
-        doFetch();
+        const isStudying = useStore.getState().activeStudySessionId && useStore.getState().studyWorkflowStep !== 'setup';
+        if (!isStudying) {
+          doFetch();
+        }
       }
     };
     document.addEventListener('visibilitychange', handleVisibilityChange);

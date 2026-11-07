@@ -243,3 +243,42 @@ test('studySlice - sound alert toggle manages speaker state', () => {
   get().setStudySoundAlert(false);
   assert.equal(get().studySoundAlertEnabled, false);
 });
+
+test('studySlice - recovery algorithm picks the latest in_progress phase (never reverts break/recall to work)', async () => {
+  const { get, set } = createMockStore();
+  await get().startStudySession();
+  await get().startWorkBlock({ plannedOutcome: 'Finish chapter 3' });
+  await get().advanceToRecall();
+  await get().saveRecallAndStartBreak({ done: 'Finished chapter 3 summaries', next: 'Start practice exercises', focus: 5 });
+
+  assert.equal(get().studyWorkflowStep, 'break');
+  const breakPhaseId = get().activeStudyPhaseId;
+
+  // Simulate recovery check (e.g. tab re-focus or refresh)
+  get().initOrResumeStudyState();
+
+  // Workflow step must remain 'break' and phase must remain the break phase
+  assert.equal(get().studyWorkflowStep, 'break');
+  assert.equal(get().activeStudyPhaseId, breakPhaseId);
+});
+
+test('studySlice - saveRecallAndStartBreak saves recall outcome into block and clears recall draft', async () => {
+  const { get } = createMockStore();
+  await get().startStudySession();
+  await get().startWorkBlock({ course: 'Physics', topic: 'Thermodynamics', plannedOutcome: 'Derive Carnot efficiency' });
+  await get().advanceToRecall();
+
+  get().setRecallDraft({ done: 'Carnot derivation complete', next: 'Solve problem set 4', focus: 4 });
+  await get().saveRecallAndStartBreak(get().studyDrafts.recall);
+
+  const block = get().studyBlocks[get().activeStudyBlockId];
+  assert.equal(block.actualOutcome, 'Carnot derivation complete');
+  assert.equal(block.nextAction, 'Solve problem set 4');
+  assert.equal(block.focusRating, 4);
+  assert.equal(block.status, 'completed');
+  assert.ok(block.updatedAt);
+
+  // Draft should be reset for subsequent blocks
+  assert.equal(get().studyDrafts.recall.done, '');
+  assert.equal(get().studyDrafts.recall.next, '');
+});

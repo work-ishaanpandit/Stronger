@@ -221,13 +221,45 @@ const useStore = create(
           }
         });
 
-        const dailyLogs = {};
+        const existingDailyLogs = get().dailyLogs || {};
+        const dailyLogs = { ...existingDailyLogs };
         logsRes.data.forEach(log => {
+          const localLog = existingDailyLogs[log.date];
+          const serverTime = new Date(log.created_at || 0).getTime();
+          const localTime = new Date(localLog?.updatedAt || localLog?.createdAt || 0).getTime();
+
+          // If local log was updated recently and has non-empty fields, don't overwrite with older server fields
+          if (localLog && localTime > serverTime) {
+            dailyLogs[log.date] = {
+              ...localLog,
+              approvalState: log.approval_state || localLog.approvalState,
+              isLocked: log.is_locked ?? localLog.isLocked,
+            };
+            return;
+          }
+
+          // Parse learnings from server learned_notes if local doesn't have learnings
+          let learnings = localLog?.learnings;
+          if (!learnings || learnings.length === 0) {
+            if (log.learned_notes) {
+              learnings = log.learned_notes.split('\n---\n').map(t => ({ text: t, url: log.learned_source_url || '' }));
+            } else {
+              learnings = [{ text: '', url: '' }];
+            }
+          }
+
           dailyLogs[log.date] = {
-            highlight: log.highlight, learnedNotes: log.learned_notes,
-            learnedSourceUrl: log.learned_source_url, reflection: log.reflection,
-            epiphany: log.epiphany, isEpiphanyVisible: log.is_epiphany_visible,
-            isLocked: log.is_locked, approvalState: log.approval_state, createdAt: log.created_at,
+            highlight: (localLog?.highlight && !log.highlight) ? localLog.highlight : (log.highlight ?? ''),
+            learnedNotes: (localLog?.learnedNotes && !log.learned_notes) ? localLog.learnedNotes : (log.learned_notes ?? ''),
+            learnedSourceUrl: (localLog?.learnedSourceUrl && !log.learned_source_url) ? localLog.learnedSourceUrl : (log.learned_source_url ?? ''),
+            reflection: (localLog?.reflection && !log.reflection) ? localLog.reflection : (log.reflection ?? ''),
+            epiphany: (localLog?.epiphany && !log.epiphany) ? localLog.epiphany : (log.epiphany ?? ''),
+            isEpiphanyVisible: log.is_epiphany_visible ?? localLog?.isEpiphanyVisible ?? false,
+            isLocked: log.is_locked ?? localLog?.isLocked ?? false,
+            approvalState: log.approval_state || localLog?.approvalState || 'draft',
+            createdAt: log.created_at || localLog?.createdAt || new Date().toISOString(),
+            updatedAt: log.created_at,
+            learnings,
           };
         });
 
@@ -240,31 +272,48 @@ const useStore = create(
           const localMatch = (get().tasks[dKey] ?? []).find(lt => lt && lt.id === t.id)
             || Object.values(get().tasks).flat().find(lt => lt && lt.id === t.id);
 
+          const localTime = new Date(localMatch?.updatedAt || 0).getTime();
+          const serverTime = new Date(t.updated_at || t.created_at || 0).getTime();
+          const localIsNewer = localMatch && localTime > serverTime;
+
           tasks[dKey].push({
-            id: t.id, name: t.name, tag: t.tag, type: t.type,
-            weight: t.weight, damage: t.damage, recurrence: t.recurrence,
-            status: t.status, completionPercentage: t.completion_percentage,
-            logDate: t.log_date || null, originalDate: t.original_date || t.log_date || null,
-            calendarSync: t.calendar_sync, timeBlockEnabled: t.time_block_enabled,
-            timeBlockStart: t.time_block_start, timeBlockEnd: t.time_block_end,
-            hasBonus: t.has_bonus, delayCount: t.delay_count,
-            isCoreDiscipline: t.is_core_discipline, coreDisciplineId: t.core_discipline_id,
-            auditNotes: t.audit_notes, postponedToDate: t.postponed_to_date || null,
+            id: t.id,
+            name: localIsNewer && localMatch.name ? localMatch.name : (t.name || localMatch?.name || 'Untitled Task'),
+            tag: localIsNewer ? (localMatch.tag ?? t.tag) : (t.tag ?? localMatch?.tag ?? null),
+            type: localIsNewer && localMatch.type ? localMatch.type : (t.type || localMatch?.type || 'normal'),
+            weight: localIsNewer && localMatch.weight != null ? localMatch.weight : t.weight,
+            damage: localIsNewer && localMatch.damage != null ? localMatch.damage : t.damage,
+            recurrence: localIsNewer && localMatch.recurrence ? localMatch.recurrence : t.recurrence,
+            status: localIsNewer && localMatch.status ? localMatch.status : t.status,
+            completionPercentage: localIsNewer && localMatch.completionPercentage != null ? localMatch.completionPercentage : t.completion_percentage,
+            logDate: t.log_date || null,
+            originalDate: t.original_date || t.log_date || null,
+            calendarSync: t.calendar_sync,
+            timeBlockEnabled: t.time_block_enabled,
+            timeBlockStart: t.time_block_start,
+            timeBlockEnd: t.time_block_end,
+            hasBonus: t.has_bonus,
+            delayCount: t.delay_count,
+            isCoreDiscipline: t.is_core_discipline,
+            coreDisciplineId: t.core_discipline_id,
+            auditNotes: localIsNewer && localMatch.auditNotes ? localMatch.auditNotes : (t.audit_notes ?? localMatch?.auditNotes ?? ''),
+            postponedToDate: t.postponed_to_date || null,
 
             // Eisenhower & Basket fields: use DB if present, fallback to local match state
-            deadline: t.deadline !== undefined && t.deadline !== null ? t.deadline : (localMatch?.deadline || null),
-            importance: sanitizeBinaryLevel(t.importance || localMatch?.importance),
-            urgency: sanitizeBinaryLevel(t.urgency || localMatch?.urgency),
-            priority: sanitizeBinaryLevel(t.priority || localMatch?.priority),
-            estimatedDuration: t.estimated_duration !== undefined && t.estimated_duration !== null ? t.estimated_duration : (localMatch?.estimatedDuration || null),
-            notes: t.notes !== undefined && t.notes !== null ? t.notes : (localMatch?.notes || null),
+            deadline: localIsNewer && localMatch.deadline !== undefined ? localMatch.deadline : (t.deadline !== undefined && t.deadline !== null ? t.deadline : (localMatch?.deadline || null)),
+            importance: sanitizeBinaryLevel(localIsNewer ? (localMatch.importance || t.importance) : (t.importance || localMatch?.importance)),
+            urgency: sanitizeBinaryLevel(localIsNewer ? (localMatch.urgency || t.urgency) : (t.urgency || localMatch?.urgency)),
+            priority: sanitizeBinaryLevel(localIsNewer ? (localMatch.priority || t.priority) : (t.priority || localMatch?.priority)),
+            estimatedDuration: localIsNewer && localMatch.estimatedDuration !== undefined ? localMatch.estimatedDuration : (t.estimated_duration !== undefined && t.estimated_duration !== null ? t.estimated_duration : (localMatch?.estimatedDuration || null)),
+            notes: localIsNewer && localMatch.notes !== undefined ? localMatch.notes : (t.notes !== undefined && t.notes !== null ? t.notes : (localMatch?.notes || null)),
             createdAt: t.created_at !== undefined && t.created_at !== null ? t.created_at : (localMatch?.createdAt || null),
-            completedAt: t.completed_at !== undefined && t.completed_at !== null ? t.completed_at : (localMatch?.completedAt || null),
+            completedAt: localIsNewer ? (localMatch.completedAt ?? t.completed_at) : (t.completed_at || localMatch?.completedAt || null),
             plannedDate: t.planned_date !== undefined && t.planned_date !== null ? t.planned_date : (localMatch?.plannedDate || t.log_date || null),
             committedPercentage: t.committed_percentage != null ? Number(t.committed_percentage) : (localMatch?.committedPercentage ?? 1.0),
             activityLog: Array.isArray(t.activity_log) ? t.activity_log : (localMatch?.activityLog ?? []),
             isBasketTask: t.is_basket_task ?? (localMatch?.isBasketTask ?? true),
             isDayOnly: t.is_day_only ?? (localMatch?.isDayOnly ?? false),
+            updatedAt: localIsNewer ? localMatch.updatedAt : (t.updated_at || t.created_at || null),
           });
         });
 
@@ -348,6 +397,12 @@ const useStore = create(
             const studySessions = { ...get().studySessions };
             if (sessRes?.data) {
               sessRes.data.forEach((s) => {
+                const localS = studySessions[s.id];
+                const localTime = new Date(localS?.updatedAt || localS?.createdAt || 0).getTime();
+                const serverTime = new Date(s.updated_at || s.created_at || 0).getTime();
+                if (localS && localTime > serverTime) {
+                  return; // Local is newer! Preserve local state
+                }
                 studySessions[s.id] = {
                   id: s.id,
                   userId: s.user_id,
@@ -365,6 +420,12 @@ const useStore = create(
             const studyBlocks = { ...get().studyBlocks };
             if (blocksRes?.data) {
               blocksRes.data.forEach((b) => {
+                const localB = studyBlocks[b.id];
+                const localTime = new Date(localB?.updatedAt || localB?.createdAt || 0).getTime();
+                const serverTime = new Date(b.updated_at || b.created_at || 0).getTime();
+                if (localB && localTime > serverTime) {
+                  return; // Local is newer! Preserve actualOutcome, nextAction, focusRating, status!
+                }
                 studyBlocks[b.id] = {
                   id: b.id,
                   sessionId: b.session_id,
@@ -387,6 +448,12 @@ const useStore = create(
             const studyPhases = { ...get().studyPhases };
             if (phasesRes?.data) {
               phasesRes.data.forEach((p) => {
+                const localP = studyPhases[p.id];
+                const localTime = new Date(localP?.updatedAt || localP?.createdAt || 0).getTime();
+                const serverTime = new Date(p.updated_at || p.created_at || 0).getTime();
+                if (localP && localTime > serverTime) {
+                  return; // Local is newer! Preserve completed status, break status, pauses, endedAt!
+                }
                 studyPhases[p.id] = {
                   id: p.id,
                   blockId: p.block_id,
@@ -432,14 +499,21 @@ const useStore = create(
               studySyncError: null,
             });
 
-            get().initOrResumeStudyState();
+            // CRITICAL: NEVER call initOrResumeStudyState() if user is already actively in a study session in the UI!
+            const isMidSession = get().activeStudySessionId && get().studyWorkflowStep && get().studyWorkflowStep !== 'setup';
+            if (!isMidSession) {
+              get().initOrResumeStudyState();
+            }
 
             // Backfill any local-only records to Supabase in the background
             get().syncAllLocalStudyDataToSupabase();
           }
         } catch (studyErr) {
           console.warn('Study Mode data fetch fallback:', studyErr);
-          get().initOrResumeStudyState();
+          const isMidSession = get().activeStudySessionId && get().studyWorkflowStep && get().studyWorkflowStep !== 'setup';
+          if (!isMidSession) {
+            get().initOrResumeStudyState();
+          }
         }
 
         // Migrate last 7 days to the independent negative model
@@ -576,16 +650,52 @@ const useStore = create(
         }
       },
 
-      syncLogToSupabase: async (date, log) => {
+      syncLogToSupabase: async (date, log, immediate = false) => {
         const user = await getUser();
         if (!user) return;
-        await supabase.from('daily_logs').upsert({
-          date, user_id: user.id, highlight: log.highlight,
-          learned_notes: log.learnedNotes, learned_source_url: log.learnedSourceUrl,
-          reflection: log.reflection, epiphany: log.epiphany,
-          is_epiphany_visible: log.isEpiphanyVisible || false,
-          is_locked: log.isLocked || false, approval_state: log.approvalState || 'draft',
-        });
+
+        const doUpsert = async () => {
+          let learnedNotes = log.learnedNotes || '';
+          let learnedSourceUrl = log.learnedSourceUrl || '';
+          if (Array.isArray(log.learnings) && log.learnings.length > 0) {
+            const texts = log.learnings.map(l => l.text).filter(Boolean).join('\n---\n');
+            if (texts) learnedNotes = texts;
+            const firstUrl = log.learnings.find(l => l.url)?.url;
+            if (firstUrl) learnedSourceUrl = firstUrl;
+          }
+
+          try {
+            await supabase.from('daily_logs').upsert({
+              date,
+              user_id: user.id,
+              highlight: log.highlight || '',
+              learned_notes: learnedNotes,
+              learned_source_url: learnedSourceUrl,
+              reflection: log.reflection || '',
+              epiphany: log.epiphany || '',
+              is_epiphany_visible: log.isEpiphanyVisible || false,
+              is_locked: log.isLocked || false,
+              approval_state: log.approvalState || 'draft',
+            }, { onConflict: 'date,user_id' });
+          } catch (err) {
+            console.warn('syncLogToSupabase error:', err);
+          }
+        };
+
+        if (immediate) {
+          if (window._logSyncTimers?.[date]) {
+            clearTimeout(window._logSyncTimers[date]);
+            delete window._logSyncTimers[date];
+          }
+          await doUpsert();
+          return;
+        }
+
+        if (!window._logSyncTimers) window._logSyncTimers = {};
+        if (window._logSyncTimers[date]) {
+          clearTimeout(window._logSyncTimers[date]);
+        }
+        window._logSyncTimers[date] = setTimeout(doUpsert, 800);
       },
 
       syncEarningsToSupabase: async (date, earningsData) => {
@@ -652,12 +762,23 @@ const useStore = create(
 
       // ── Daily Log CRUD ───────────────────────────────────────────────────────
       updateDailyLog: (date, updates) => {
+        const cleanUpdates = { ...updates };
+        if (cleanUpdates.learnings && Array.isArray(cleanUpdates.learnings)) {
+          const texts = cleanUpdates.learnings.map(l => l.text).filter(Boolean).join('\n---\n');
+          const firstUrl = cleanUpdates.learnings.find(l => l.url)?.url || '';
+          cleanUpdates.learnedNotes = texts;
+          cleanUpdates.learnedSourceUrl = firstUrl;
+        }
+
         set((state) => {
+          const prevLog = state.dailyLogs[date] ?? {};
           const newLog = {
             highlight: '', learnedNotes: '', learnedSourceUrl: '',
             reflection: '', epiphany: '', isEpiphanyVisible: false,
             isLocked: false, approvalState: 'draft', createdAt: new Date().toISOString(),
-            ...(state.dailyLogs[date] ?? {}), ...updates,
+            ...prevLog,
+            ...cleanUpdates,
+            updatedAt: new Date().toISOString(),
           };
           get().syncLogToSupabase(date, newLog);
           return { dailyLogs: { ...state.dailyLogs, [date]: newLog } };
@@ -1005,7 +1126,7 @@ const useStore = create(
           if (foundInDKey) {
             const updatedTasks = (state.tasks[dKey] ?? []).map(t => {
               if (t.id !== taskId) return t;
-              const updated = { ...t, ...cleanUpdates };
+              const updated = { ...t, ...cleanUpdates, updatedAt: new Date().toISOString() };
               taskToSync = updated;
               return updated;
             });
@@ -1015,7 +1136,7 @@ const useStore = create(
               if ((tList ?? []).some(t => t && t.id === taskId)) {
                 newTasks[k] = tList.map(t => {
                   if (t.id !== taskId) return t;
-                  const updated = { ...t, ...cleanUpdates };
+                  const updated = { ...t, ...cleanUpdates, updatedAt: new Date().toISOString() };
                   taskToSync = updated;
                   return updated;
                 });
