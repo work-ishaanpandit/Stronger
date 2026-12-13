@@ -5,6 +5,7 @@ import { calculateDayEarnings } from '../engine/calculator';
 import { generateRollovers, injectCoreDisciplines, getDayStatus } from '../engine/rollover';
 import { supabase } from '../lib/supabase';
 import { createStudySlice } from './studySlice';
+import { searchJournalEntries } from '../utils/journalSearch';
 
 const ICS_SERVER = import.meta.env.VITE_ICS_SERVER_URL || null;
 
@@ -1380,26 +1381,8 @@ const useStore = create(
       },
 
       searchEntries: (query) => {
-        if (!query?.trim()) return [];
         const { tasks, dailyLogs } = get();
-        const q = query.toLowerCase();
-        const results = [];
-
-        Object.entries(dailyLogs).forEach(([date, log]) => {
-          const match = [log.highlight, log.learnedNotes, log.reflection, log.epiphany]
-            .find(f => f?.toLowerCase().includes(q));
-          if (match) results.push({ date, type: 'log', matchText: match, label: 'Journal Entry' });
-        });
-
-        Object.entries(tasks).forEach(([date, dayTasks]) => {
-          dayTasks.forEach(t => {
-            if (t.name?.toLowerCase().includes(q) || t.tag?.toLowerCase().includes(q)) {
-              results.push({ date, type: 'task', matchText: t.name, label: 'Task' });
-            }
-          });
-        });
-
-        return results.sort((a, b) => (a.date < b.date ? 1 : -1));
+        return searchJournalEntries(tasks, dailyLogs, query);
       },
 
       // ── Calendar Token (F1) ───────────────────────────────────────────────────

@@ -13,6 +13,7 @@ import SettleUpModal from '../components/SettleUpModal';
 import AIInsightCard from '../components/AIInsightCard';
 import ChronicleStudyHistory from '../components/study/ChronicleStudyHistory';
 import { getCurrencySymbol } from '../utils/currency';
+import { formatSearchResultDate, isNavigableJournalDate } from '../utils/journalSearch';
 
 export default function ChronicleGrid() {
   const [viewMonth, setViewMonth] = useState(new Date());
@@ -137,13 +138,18 @@ export default function ChronicleGrid() {
                       style={{ padding: 'var(--sp-3)', cursor: 'pointer', borderRadius: 'var(--radius-sm)', display: 'flex', flexDirection: 'column', gap: 4, transition: 'background 0.2s' }}
                       onMouseEnter={(e) => e.currentTarget.style.background = 'var(--elevated-hover)'}
                       onMouseLeave={(e) => e.currentTarget.style.background = 'transparent'}
+                      onMouseDown={(e) => e.preventDefault()}
                       onClick={() => {
-                        setDuskDate(res.date);
-                        setActiveTab('dusk');
+                        if (isNavigableJournalDate(res.date)) {
+                          setDuskDate(res.date);
+                          setActiveTab('dusk');
+                        } else {
+                          setActiveTab('basket');
+                        }
                       }}
                     >
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                        <span className="text-xs text-tertiary font-medium">{format(parseISO(res.date), 'MMM d, yyyy')}</span>
+                        <span className="text-xs text-tertiary font-medium">{formatSearchResultDate(res.date)}</span>
                         <span className="badge badge-blue" style={{ fontSize: 10 }}>{res.label}</span>
                       </div>
                       <div className="text-sm" style={{ display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>{res.matchText}</div>
