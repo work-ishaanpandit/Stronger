@@ -13,6 +13,10 @@ import {
   maxIsoDate,
   normalizeClearedEarningsMap,
 } from '../utils/remuneration';
+import {
+  mergeServerAndLocalTasks,
+  upsertTaskWithFallback,
+} from '../utils/taskSync';
 
 const ICS_SERVER = import.meta.env.VITE_ICS_SERVER_URL || null;
 
@@ -42,6 +46,10 @@ const removeFromICSServer = async (taskId) => {
 // ── Supabase helpers ──────────────────────────────────────────────────────────
 
 const getUser = async () => {
+  try {
+    const { data: { session } } = await supabase.auth.getSession();
+    if (session?.user) return session.user;
+  } catch (_) {}
   const { data: { user } } = await supabase.auth.getUser();
   return user;
 };
@@ -211,7 +219,10 @@ const useStore = create(
       fetchFromSupabase: async () => {
         const user = await getUser();
         if (!user) {
-          get().resetStore();
+          const { data: { session } } = await supabase.auth.getSession();
+          if (!session) {
+            get().resetStore();
+          }
           return;
         }
 
@@ -231,6 +242,7 @@ const useStore = create(
           set({ profileState: 'loading', profileError: null });
         }
 
+        const prevTasks = isSwitchingUser ? {} : (get().tasks || {});
         const prevEarnings = isSwitchingUser ? {} : (get().earnings || {});
         const prevResetBefore = isSwitchingUser ? null : get().remunerationResetBefore;
 
@@ -363,58 +375,61 @@ const useStore = create(
         });
 
         const tasks = {};
-        (tasksRes.data || []).forEach(t => {
-          const dKey = t.log_date || 'unassigned';
-          if (!tasks[dKey]) tasks[dKey] = [];
+        if (!tasksRes.error) {
+          (tasksRes.data || []).forEach(t => {
+            const dKey = t.log_date || 'unassigned';
+            if (!tasks[dKey]) tasks[dKey] = [];
 
-          // Match local task to preserve client-side fields if remote DB columns have not been migrated yet
-          const localMatch = (get().tasks[dKey] ?? []).find(lt => lt && lt.id === t.id)
-            || Object.values(get().tasks).flat().find(lt => lt && lt.id === t.id);
+            // Match local task to preserve client-side fields if remote DB columns have not been migrated yet
+            const localMatch = (prevTasks[dKey] ?? []).find(lt => lt && lt.id === t.id)
+              || Object.values(prevTasks).flat().find(lt => lt && lt.id === t.id);
 
-          const localTime = new Date(localMatch?.updatedAt || 0).getTime();
-          const serverTime = new Date(t.updated_at || t.created_at || 0).getTime();
-          const localIsNewer = localMatch && localTime > serverTime;
+            const localTime = new Date(localMatch?.updatedAt || 0).getTime();
+            const serverTime = new Date(t.updated_at || t.created_at || 0).getTime();
+            const localIsNewer = localMatch && (localMatch._needsSync === true || localTime > serverTime);
 
-          tasks[dKey].push({
-            id: t.id,
-            name: localIsNewer && localMatch.name ? localMatch.name : (t.name || localMatch?.name || 'Untitled Task'),
-            tag: localIsNewer ? (localMatch.tag ?? t.tag) : (t.tag ?? localMatch?.tag ?? null),
-            type: localIsNewer && localMatch.type ? localMatch.type : (t.type || localMatch?.type || 'normal'),
-            weight: localIsNewer && localMatch.weight != null ? localMatch.weight : t.weight,
-            damage: localIsNewer && localMatch.damage != null ? localMatch.damage : t.damage,
-            recurrence: localIsNewer && localMatch.recurrence ? localMatch.recurrence : t.recurrence,
-            status: localIsNewer && localMatch.status ? localMatch.status : t.status,
-            completionPercentage: localIsNewer && localMatch.completionPercentage != null ? localMatch.completionPercentage : t.completion_percentage,
-            logDate: t.log_date || null,
-            originalDate: t.original_date || t.log_date || null,
-            calendarSync: t.calendar_sync,
-            timeBlockEnabled: t.time_block_enabled,
-            timeBlockStart: t.time_block_start,
-            timeBlockEnd: t.time_block_end,
-            hasBonus: t.has_bonus,
-            delayCount: t.delay_count,
-            isCoreDiscipline: t.is_core_discipline,
-            coreDisciplineId: t.core_discipline_id,
-            auditNotes: localIsNewer && localMatch.auditNotes ? localMatch.auditNotes : (t.audit_notes ?? localMatch?.auditNotes ?? ''),
-            postponedToDate: t.postponed_to_date || null,
+            tasks[dKey].push({
+              id: t.id,
+              name: localIsNewer && localMatch.name ? localMatch.name : (t.name || localMatch?.name || 'Untitled Task'),
+              tag: localIsNewer ? (localMatch.tag ?? t.tag) : (t.tag ?? localMatch?.tag ?? null),
+              type: localIsNewer && localMatch.type ? localMatch.type : (t.type || localMatch?.type || 'normal'),
+              weight: localIsNewer && localMatch.weight != null ? localMatch.weight : t.weight,
+              damage: localIsNewer && localMatch.damage != null ? localMatch.damage : t.damage,
+              recurrence: localIsNewer && localMatch.recurrence ? localMatch.recurrence : t.recurrence,
+              status: localIsNewer && localMatch.status ? localMatch.status : t.status,
+              completionPercentage: localIsNewer && localMatch.completionPercentage != null ? localMatch.completionPercentage : t.completion_percentage,
+              logDate: t.log_date || null,
+              originalDate: t.original_date || t.log_date || null,
+              calendarSync: t.calendar_sync,
+              timeBlockEnabled: t.time_block_enabled,
+              timeBlockStart: t.time_block_start,
+              timeBlockEnd: t.time_block_end,
+              hasBonus: t.has_bonus,
+              delayCount: t.delay_count,
+              isCoreDiscipline: t.is_core_discipline,
+              coreDisciplineId: t.core_discipline_id,
+              auditNotes: localIsNewer && localMatch.auditNotes ? localMatch.auditNotes : (t.audit_notes ?? localMatch?.auditNotes ?? ''),
+              postponedToDate: t.postponed_to_date || null,
 
-            // Eisenhower & Basket fields: use DB if present, fallback to local match state
-            deadline: localIsNewer && localMatch.deadline !== undefined ? localMatch.deadline : (t.deadline !== undefined && t.deadline !== null ? t.deadline : (localMatch?.deadline || null)),
-            importance: sanitizeBinaryLevel(localIsNewer ? (localMatch.importance || t.importance) : (t.importance || localMatch?.importance)),
-            urgency: sanitizeBinaryLevel(localIsNewer ? (localMatch.urgency || t.urgency) : (t.urgency || localMatch?.urgency)),
-            priority: sanitizeBinaryLevel(localIsNewer ? (localMatch.priority || t.priority) : (t.priority || localMatch?.priority)),
-            estimatedDuration: localIsNewer && localMatch.estimatedDuration !== undefined ? localMatch.estimatedDuration : (t.estimated_duration !== undefined && t.estimated_duration !== null ? t.estimated_duration : (localMatch?.estimatedDuration || null)),
-            notes: localIsNewer && localMatch.notes !== undefined ? localMatch.notes : (t.notes !== undefined && t.notes !== null ? t.notes : (localMatch?.notes || null)),
-            createdAt: t.created_at !== undefined && t.created_at !== null ? t.created_at : (localMatch?.createdAt || null),
-            completedAt: localIsNewer ? (localMatch.completedAt ?? t.completed_at) : (t.completed_at || localMatch?.completedAt || null),
-            plannedDate: t.planned_date !== undefined && t.planned_date !== null ? t.planned_date : (localMatch?.plannedDate || t.log_date || null),
-            committedPercentage: t.committed_percentage != null ? Number(t.committed_percentage) : (localMatch?.committedPercentage ?? 1.0),
-            activityLog: Array.isArray(t.activity_log) ? t.activity_log : (localMatch?.activityLog ?? []),
-            isBasketTask: t.is_basket_task ?? (localMatch?.isBasketTask ?? true),
-            isDayOnly: t.is_day_only ?? (localMatch?.isDayOnly ?? false),
-            updatedAt: localIsNewer ? localMatch.updatedAt : (t.updated_at || t.created_at || null),
+              // Eisenhower & Basket fields: use DB if present, fallback to local match state
+              deadline: localIsNewer && localMatch.deadline !== undefined ? localMatch.deadline : (t.deadline !== undefined && t.deadline !== null ? t.deadline : (localMatch?.deadline || null)),
+              importance: sanitizeBinaryLevel(localIsNewer ? (localMatch.importance || t.importance) : (t.importance || localMatch?.importance)),
+              urgency: sanitizeBinaryLevel(localIsNewer ? (localMatch.urgency || t.urgency) : (t.urgency || localMatch?.urgency)),
+              priority: sanitizeBinaryLevel(localIsNewer ? (localMatch.priority || t.priority) : (t.priority || localMatch?.priority)),
+              estimatedDuration: localIsNewer && localMatch.estimatedDuration !== undefined ? localMatch.estimatedDuration : (t.estimated_duration !== undefined && t.estimated_duration !== null ? t.estimated_duration : (localMatch?.estimatedDuration || null)),
+              notes: localIsNewer && localMatch.notes !== undefined ? localMatch.notes : (t.notes !== undefined && t.notes !== null ? t.notes : (localMatch?.notes || null)),
+              createdAt: t.created_at !== undefined && t.created_at !== null ? t.created_at : (localMatch?.createdAt || null),
+              completedAt: localIsNewer ? (localMatch.completedAt ?? t.completed_at) : (t.completed_at || localMatch?.completedAt || null),
+              plannedDate: t.planned_date !== undefined && t.planned_date !== null ? t.planned_date : (localMatch?.plannedDate || t.log_date || null),
+              committedPercentage: t.committed_percentage != null ? Number(t.committed_percentage) : (localMatch?.committedPercentage ?? 1.0),
+              activityLog: Array.isArray(t.activity_log) ? t.activity_log : (localMatch?.activityLog ?? []),
+              isBasketTask: t.is_basket_task ?? (localMatch?.isBasketTask ?? true),
+              isDayOnly: t.is_day_only ?? (localMatch?.isDayOnly ?? false),
+              updatedAt: localIsNewer ? localMatch.updatedAt : (t.updated_at || t.created_at || null),
+              _needsSync: localIsNewer ? Boolean(localMatch._needsSync) : false,
+            });
           });
-        });
+        }
 
         const serverResetBefore = user.user_metadata?.remuneration_reset_before || null;
         const effectiveResetBefore = maxIsoDate(prevResetBefore, serverResetBefore);
@@ -473,15 +488,14 @@ const useStore = create(
           upsertEarningsRowsWithFallback(rowsToRepairInDb, user.id, settingsSnapshot).catch(() => {});
         }
 
-        // Merge locally injected tasks that might not have reached Supabase yet
-        const existingTasks = get().tasks;
-        const mergedTasks = { ...tasks };
-        Object.entries(existingTasks).forEach(([d, dTasks]) => {
-          const newlyAdded = (dTasks ?? []).filter(dt => !(tasks[d] ?? []).some(st => st.id === dt.id));
-          if (newlyAdded.length > 0) {
-            mergedTasks[d] = [...(mergedTasks[d] ?? []), ...newlyAdded];
-          }
-        });
+        // Merge locally injected/edited tasks that might not have reached Supabase yet
+        const { mergedTasks, tasksToSync } = tasksRes.error
+          ? { mergedTasks: { ...prevTasks }, tasksToSync: [] }
+          : mergeServerAndLocalTasks(tasks, prevTasks);
+
+        if (tasksToSync.length > 0) {
+          Promise.allSettled(tasksToSync.map((t) => get().syncTaskToSupabase(t)));
+        }
 
         // Ensure all tasks have binary High/Low importance, urgency, and priority
         Object.keys(mergedTasks).forEach((d) => {
@@ -673,111 +687,42 @@ const useStore = create(
       syncTaskToSupabase: async (task) => {
         try {
           const user = await getUser();
-          if (!user) return;
+          if (!user) return { error: new Error('Not authenticated') };
 
-          const sanitizeDate = (val) => {
-            if (!val || val === 'unassigned' || val === 'null' || val === 'undefined') return null;
-            return val;
-          };
+          if (!window._knownMissingTaskCols) window._knownMissingTaskCols = new Set();
+          const { error } = await upsertTaskWithFallback(
+            supabase,
+            task,
+            user.id,
+            todayStr(),
+            window._knownMissingTaskCols
+          );
 
-          const cleanLogDate = sanitizeDate(task.logDate);
-          const cleanOriginalDate = sanitizeDate(task.originalDate) || cleanLogDate || todayStr();
-          const cleanPlannedDate = sanitizeDate(task.plannedDate) || cleanLogDate;
-          const cleanPostponedDate = sanitizeDate(task.postponedToDate);
-
-          if (cleanLogDate) {
-            try {
-              await supabase.from('daily_logs').upsert({
-                date: cleanLogDate,
-                user_id: user.id,
-                approval_state: 'draft',
-              }, { onConflict: 'date,user_id' });
-            } catch (_) {}
+          if (error) {
+            console.error('Task upsert error:', error);
+            return { error };
           }
 
-          const validTypes = ['normal', 'power', 'kickass', 'uncritical'];
-          const cleanType = validTypes.includes(task.type) ? task.type : 'normal';
-
-          const validStatuses = ['finished', 'partly_done', 'missed', 'postponed_tomorrow', 'postponed_later', 'cancelled'];
-          const cleanStatus = validStatuses.includes(task.status) ? task.status : 'missed';
-
-          let payload = {
-            id: task.id,
-            user_id: user.id,
-            log_date: cleanLogDate,
-            name: task.name || task.title || 'Untitled Task',
-            tag: task.tag || null,
-            type: cleanType,
-            weight: Number(task.weight ?? 1.0),
-            damage: Number(task.damage ?? 0.0),
-            recurrence: task.recurrence || 'none',
-            status: cleanStatus,
-            completion_percentage: Number(task.completionPercentage ?? 0),
-            original_date: cleanOriginalDate,
-            delay_count: Number(task.delayCount || 0),
-            calendar_sync: task.calendarSync || false,
-            time_block_enabled: task.timeBlockEnabled || false,
-            time_block_start: task.timeBlockStart || null,
-            time_block_end: task.timeBlockEnd || null,
-            has_bonus: task.hasBonus || false,
-            is_core_discipline: task.isCoreDiscipline || false,
-            core_discipline_id: task.coreDisciplineId || null,
-            audit_notes: task.auditNotes || '',
-            postponed_to_date: cleanPostponedDate,
-            deadline: task.deadline || null,
-            importance: sanitizeBinaryLevel(task.importance),
-            urgency: sanitizeBinaryLevel(task.urgency),
-            priority: sanitizeBinaryLevel(task.priority),
-            estimated_duration: task.estimatedDuration || null,
-            notes: task.notes || null,
-            created_at: task.createdAt || new Date().toISOString(),
-            completed_at: task.completedAt || null,
-            planned_date: cleanPlannedDate,
-            committed_percentage: Number(task.committedPercentage ?? 1.0),
-            activity_log: Array.isArray(task.activityLog) ? task.activityLog : [],
-            is_basket_task: task.isBasketTask ?? true,
-            is_day_only: task.isDayOnly ?? false,
-          };
-
-          // Strip known missing columns before sending HTTP request
-          window._knownMissingTaskCols?.forEach((col) => {
-            delete payload[col];
+          // Clear _needsSync flag once Supabase confirms persistence
+          const dKey = (task.logDate && task.logDate !== 'unassigned') ? task.logDate : 'unassigned';
+          set((state) => {
+            const list = state.tasks[dKey];
+            if (!Array.isArray(list)) return {};
+            let changed = false;
+            const updatedList = list.map((t) => {
+              if (!t || t.id !== task.id || t._needsSync === false) return t;
+              // Do not clear _needsSync if user made a newer edit while upsert was in flight
+              if (task.updatedAt && t.updatedAt && t.updatedAt > task.updatedAt) return t;
+              changed = true;
+              return { ...t, _needsSync: false };
+            });
+            return changed ? { tasks: { ...state.tasks, [dKey]: updatedList } } : {};
           });
 
-          for (let attempt = 0; attempt < 8; attempt++) {
-            const { error } = await supabase.from('tasks').upsert(payload);
-            if (!error) break;
-
-            const match = error.message?.match(/Could not find the '([^']+)' column/i);
-            if (match && match[1]) {
-              const badCol = match[1];
-              if (!window._knownMissingTaskCols) window._knownMissingTaskCols = new Set();
-              window._knownMissingTaskCols.add(badCol);
-              delete payload[badCol];
-              continue;
-            }
-
-            if (attempt === 0) {
-              delete payload.is_basket_task;
-              delete payload.is_day_only;
-              delete payload.committed_percentage;
-              delete payload.activity_log;
-            } else if (attempt === 1) {
-              delete payload.created_at;
-              delete payload.planned_date;
-              delete payload.deadline;
-              delete payload.importance;
-              delete payload.urgency;
-              delete payload.priority;
-              delete payload.estimated_duration;
-              delete payload.notes;
-            } else {
-              console.error('Task upsert error:', error);
-              break;
-            }
-          }
+          return { error: null };
         } catch (err) {
           console.error('sync exception:', err);
+          return { error: err };
         }
       },
 
@@ -1154,6 +1099,7 @@ const useStore = create(
           date: targetDate,
         };
 
+        const nowIso = new Date().toISOString();
         const updatedTask = {
           ...targetTask,
           logDate: targetDate,
@@ -1162,6 +1108,8 @@ const useStore = create(
           committedPercentage: committedPct,
           isBasketTask: targetTask.isBasketTask ?? true,
           activityLog: [...(targetTask.activityLog || []), newLogEntry],
+          updatedAt: nowIso,
+          _needsSync: true,
         };
 
         set((state) => {
@@ -1186,18 +1134,21 @@ const useStore = create(
         const dKey = cleanDate || 'unassigned';
         const isBasketTask = task.isBasketTask ?? (!cleanDate);
         const isDayOnly = task.isDayOnly ?? (!!cleanDate);
+        const nowIso = new Date().toISOString();
         const fullTask = {
+          createdAt: nowIso,
+          ...task,
           importance: sanitizeBinaryLevel(task.importance),
           urgency: sanitizeBinaryLevel(task.urgency),
           priority: sanitizeBinaryLevel(task.priority),
-          createdAt: new Date().toISOString(),
-          ...task,
           id,
           isBasketTask,
           isDayOnly,
           logDate: cleanDate,
           plannedDate: task.plannedDate ? ((task.plannedDate !== 'unassigned') ? task.plannedDate : null) : cleanDate,
           originalDate: task.originalDate ? ((task.originalDate !== 'unassigned') ? task.originalDate : null) : (cleanDate || todayStr()),
+          updatedAt: nowIso,
+          _needsSync: true,
         };
         set((state) => {
           const newTasks = {
@@ -1221,6 +1172,7 @@ const useStore = create(
         if (cleanUpdates.urgency !== undefined) cleanUpdates.urgency = sanitizeBinaryLevel(cleanUpdates.urgency);
         if (cleanUpdates.priority !== undefined) cleanUpdates.priority = sanitizeBinaryLevel(cleanUpdates.priority);
         let taskToSync = null;
+        const nowIso = new Date().toISOString();
 
         set((state) => {
           let foundInDKey = (state.tasks[dKey] ?? []).some(t => t && t.id === taskId);
@@ -1229,7 +1181,7 @@ const useStore = create(
           if (foundInDKey) {
             const updatedTasks = (state.tasks[dKey] ?? []).map(t => {
               if (t.id !== taskId) return t;
-              const updated = { ...t, ...cleanUpdates, updatedAt: new Date().toISOString() };
+              const updated = { ...t, ...cleanUpdates, updatedAt: nowIso, _needsSync: true };
               taskToSync = updated;
               return updated;
             });
@@ -1239,7 +1191,7 @@ const useStore = create(
               if ((tList ?? []).some(t => t && t.id === taskId)) {
                 newTasks[k] = tList.map(t => {
                   if (t.id !== taskId) return t;
-                  const updated = { ...t, ...cleanUpdates, updatedAt: new Date().toISOString() };
+                  const updated = { ...t, ...cleanUpdates, updatedAt: nowIso, _needsSync: true };
                   taskToSync = updated;
                   return updated;
                 });
@@ -1258,18 +1210,20 @@ const useStore = create(
       },
 
       deleteTask: async (date, taskId) => {
-        const taskToDelete = (get().tasks[date] ?? []).find(t => t.id === taskId);
+        const dKey = (date && date !== 'unassigned') ? date : 'unassigned';
+        const taskToDelete = (get().tasks[dKey] ?? []).find(t => t && t.id === taskId)
+          || Object.values(get().tasks).flat().find(t => t && t.id === taskId);
         const isRecurring = taskToDelete?.recurrence && taskToDelete.recurrence !== 'none';
 
         if (isRecurring) {
           // Soft-delete: mark as cancelled so it acts as a tombstone for initDay injection checks.
           // This prevents the task from being re-injected on future refreshes.
-          const cancelled = { ...taskToDelete, status: 'cancelled' };
+          const cancelled = { ...taskToDelete, status: 'cancelled', _needsSync: false };
           set((state) => ({
             tasks: {
               ...state.tasks,
               // Keep the cancelled record in state so existingTaskKeys picks it up, but UI filters it out
-              [date]: (state.tasks[date] ?? []).map(t => t.id === taskId ? cancelled : t),
+              [dKey]: (state.tasks[dKey] ?? []).map(t => t.id === taskId ? cancelled : t),
             },
           }));
           try {
@@ -1291,7 +1245,7 @@ const useStore = create(
           set((state) => ({
             tasks: {
               ...state.tasks,
-              [date]: (state.tasks[date] ?? []).filter(t => t.id !== taskId),
+              [dKey]: (state.tasks[dKey] ?? []).filter(t => t && t.id !== taskId),
             },
           }));
           if (taskToDelete?.calendarSync) removeFromICSServer(taskId);
@@ -1310,7 +1264,7 @@ const useStore = create(
           }
         }
 
-        get().recalcEarnings(date);
+        if (dKey !== 'unassigned') get().recalcEarnings(dKey);
       },
 
       // ── Core Disciplines ──────────────────────────────────────────────────────
