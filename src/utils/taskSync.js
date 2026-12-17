@@ -151,10 +151,14 @@ export async function upsertTaskWithFallback(supabaseClient, task, userId, fallb
       continue;
     }
 
-    // 2. Foreign key to daily_logs (23503) when log_date is set on an older schema
+    // 2. Foreign key to core_disciplines or daily_logs (23503)
     const isFkError =
       error.code === '23503' ||
       /foreign key constraint/i.test(error.message || '');
+    if (isFkError && /core_discipline/i.test(error.message || '') && payload.core_discipline_id) {
+      payload.core_discipline_id = null;
+      continue;
+    }
     if (isFkError && payload.log_date && !ensuredDailyLog) {
       ensuredDailyLog = true;
       await supabaseClient

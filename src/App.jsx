@@ -28,6 +28,9 @@ export default function App() {
   const accessType         = useStore((s) => s.accessType);
   const profileState       = useStore((s) => s.profileState);
   const profileError       = useStore((s) => s.profileError);
+  const taskSyncError      = useStore((s) => s.taskSyncError);
+  const retryPendingTaskSyncs = useStore((s) => s.retryPendingTaskSyncs);
+  const clearTaskSyncError = useStore((s) => s.clearTaskSyncError);
 
   const [session, setSession] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -96,19 +99,25 @@ export default function App() {
     // 4. When the tab regains focus, do a single stale-check refetch (only when idle, not mid-study)
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'visible') {
+        useStore.getState().retryPendingTaskSyncs();
         const isStudying = useStore.getState().activeStudySessionId && useStore.getState().studyWorkflowStep !== 'setup';
         if (!isStudying) {
           doFetch();
         }
       }
     };
+    const handleOnline = () => {
+      useStore.getState().retryPendingTaskSyncs();
+    };
     document.addEventListener('visibilitychange', handleVisibilityChange);
+    window.addEventListener('online', handleOnline);
 
     return () => {
       subscription.unsubscribe();
       supabase.removeChannel(channel);
       if (debounceTimeout) clearTimeout(debounceTimeout);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('online', handleOnline);
     };
   }, []);
 
@@ -210,6 +219,33 @@ export default function App() {
 
       {/* Main content area */}
       <div className="main-content" style={{ flex: 1, minWidth: 0 }}>
+        {taskSyncError && (
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 12,
+              padding: '10px 14px',
+              margin: '12px 16px 0',
+              borderRadius: 'var(--radius-md)',
+              background: 'rgba(255, 69, 58, 0.12)',
+              border: '1px solid rgba(255, 69, 58, 0.35)',
+              fontSize: 12,
+              color: 'var(--text-primary)',
+            }}
+          >
+            <span>Task cloud sync issue: <strong>{taskSyncError}</strong> (saved locally)</span>
+            <div style={{ display: 'flex', gap: 8, flexShrink: 0 }}>
+              <button className="btn btn-sm btn-primary" onClick={() => retryPendingTaskSyncs()}>
+                Retry Sync
+              </button>
+              <button className="btn btn-sm btn-ghost" onClick={() => clearTaskSyncError()}>
+                Dismiss
+              </button>
+            </div>
+          </div>
+        )}
         {activeTab === 'dawn'      && <DawnAlignment />}
         {activeTab === 'basket'    && <TaskBasket />}
         {activeTab === 'study'     && <StudyMode />}

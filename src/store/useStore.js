@@ -139,6 +139,30 @@ const upsertEarningsRowsWithFallback = async (rows, userId, defaultSettings = {}
 const todayStr = () => format(new Date(), 'yyyy-MM-dd');
 const sanitizeBinaryLevel = (val) => (String(val || '').toLowerCase() === 'high' ? 'High' : 'Low');
 
+const safeLocalStorage = {
+  getItem: (name) => {
+    try {
+      return localStorage.getItem(name);
+    } catch {
+      return null;
+    }
+  },
+  setItem: (name, value) => {
+    try {
+      localStorage.setItem(name, value);
+    } catch (err) {
+      console.warn('localStorage write failed:', err);
+    }
+  },
+  removeItem: (name) => {
+    try {
+      localStorage.removeItem(name);
+    } catch {
+      // ignore
+    }
+  },
+};
+
 const useStore = create(
   persist(
     (set, get) => ({
@@ -158,6 +182,7 @@ const useStore = create(
       accessType: 'GRANDFATHERED',
       profileState: 'loading', // 'loading' | 'loaded' | 'not_found' | 'error'
       profileError: null,
+      taskSyncError: null,
       settings: {
         currency: 'INR',
         maxDailyRemuneration: 1000,
@@ -168,12 +193,22 @@ const useStore = create(
 
       // ── Tab navigation & Settings ───────────────────────────────────────────
       setActiveTab: (tab) => set({ activeTab: tab }),
+      clearTaskSyncError: () => set({ taskSyncError: null }),
+      retryPendingTaskSyncs: async () => {
+        const all = Object.values(get().tasks || {}).flat().filter((t) => t && t._needsSync);
+        if (all.length === 0) {
+          set({ taskSyncError: null });
+          return;
+        }
+        await Promise.allSettled(all.map((t) => get().syncTaskToSupabase(t)));
+      },
       resetStore: () => set({
         dailyLogs: {},
         tasks: {},
         coreDisciplines: [],
         earnings: {},
         remunerationResetBefore: null,
+        taskSyncError: null,
         studySessions: {},
         studyBlocks: {},
         studyPhases: {},
@@ -488,14 +523,11 @@ const useStore = create(
           upsertEarningsRowsWithFallback(rowsToRepairInDb, user.id, settingsSnapshot).catch(() => {});
         }
 
-        // Merge locally injected/edited tasks that might not have reached Supabase yet
+        // Re-read latest local tasks AFTER network fetch so tasks added while fetching are never lost
+        const latestLocalTasks = isSwitchingUser ? {} : (get().tasks || prevTasks);
         const { mergedTasks, tasksToSync } = tasksRes.error
-          ? { mergedTasks: { ...prevTasks }, tasksToSync: [] }
-          : mergeServerAndLocalTasks(tasks, prevTasks);
-
-        if (tasksToSync.length > 0) {
-          Promise.allSettled(tasksToSync.map((t) => get().syncTaskToSupabase(t)));
-        }
+          ? { mergedTasks: { ...latestLocalTasks }, tasksToSync: [] }
+          : mergeServerAndLocalTasks(tasks, latestLocalTasks);
 
         // Ensure all tasks have binary High/Low importance, urgency, and priority
         Object.keys(mergedTasks).forEach((d) => {
@@ -534,6 +566,10 @@ const useStore = create(
           calendarToken,
           settings: { currency: userCurrency, maxDailyRemuneration: userMaxDaily }
         });
+
+        if (tasksToSync.length > 0) {
+          Promise.allSettled(tasksToSync.map((t) => get().syncTaskToSupabase(t)));
+        }
 
         // ── Fetch Study Mode Records & Hydrate ─────────────────────────────────
         try {
@@ -700,6 +736,7 @@ const useStore = create(
 
           if (error) {
             console.error('Task upsert error:', error);
+            set({ taskSyncError: error.message || 'Unable to sync task to database' });
             return { error };
           }
 
@@ -707,7 +744,9 @@ const useStore = create(
           const dKey = (task.logDate && task.logDate !== 'unassigned') ? task.logDate : 'unassigned';
           set((state) => {
             const list = state.tasks[dKey];
-            if (!Array.isArray(list)) return {};
+            if (!Array.isArray(list)) {
+              return state.taskSyncError ? { taskSyncError: null } : {};
+            }
             let changed = false;
             const updatedList = list.map((t) => {
               if (!t || t.id !== task.id || t._needsSync === false) return t;
@@ -716,12 +755,21 @@ const useStore = create(
               changed = true;
               return { ...t, _needsSync: false };
             });
-            return changed ? { tasks: { ...state.tasks, [dKey]: updatedList } } : {};
+            const hasMoreUnsynced = Object.values(state.tasks).flat().some(
+              (t) => t && t.id !== task.id && t._needsSync
+            );
+            const nextErr = hasMoreUnsynced ? state.taskSyncError : null;
+            if (!changed && nextErr === state.taskSyncError) return {};
+            return {
+              ...(changed ? { tasks: { ...state.tasks, [dKey]: updatedList } } : {}),
+              taskSyncError: nextErr,
+            };
           });
 
           return { error: null };
         } catch (err) {
           console.error('sync exception:', err);
+          set({ taskSyncError: err.message || 'Task sync exception' });
           return { error: err };
         }
       },
@@ -1604,7 +1652,7 @@ const useStore = create(
     }),
     {
       name: 'stronger-storage',
-      storage: createJSONStorage(() => localStorage),
+      storage: createJSONStorage(() => safeLocalStorage),
       onRehydrateStorage: () => (state) => {
         if (!state) return;
         if (state.tasks) {
