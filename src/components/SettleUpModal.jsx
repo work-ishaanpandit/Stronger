@@ -8,11 +8,16 @@ import { getCurrencySymbol } from '../utils/currency';
 const ENABLE_RESET_FEATURE = true;
 
 export default function SettleUpModal({ onClose }) {
+  const earnings = useStore((s) => s.earnings);
+  const remunerationResetBefore = useStore((s) => s.remunerationResetBefore);
   const getPendingRemuneration = useStore((s) => s.getPendingRemuneration);
   const settleUp = useStore((s) => s.settleUp);
   const resetPendingBalance = useStore((s) => s.resetPendingBalance);
   const settings = useStore((s) => s.settings);
-  const { totalPending, pendingDays } = getPendingRemuneration();
+  const { totalPending, pendingDays } = useMemo(
+    () => getPendingRemuneration(),
+    [earnings, remunerationResetBefore, getPendingRemuneration]
+  );
 
   const symbol = getCurrencySymbol(settings?.currency);
 

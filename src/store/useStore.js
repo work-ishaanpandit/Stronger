@@ -6,6 +6,13 @@ import { generateRollovers, injectCoreDisciplines, getDayStatus } from '../engin
 import { supabase } from '../lib/supabase';
 import { createStudySlice } from './studySlice';
 import { searchJournalEntries } from '../utils/journalSearch';
+import {
+  CLEARED_LEGACY_EARNINGS_DATES,
+  computePendingRemuneration,
+  isDateClearedByReset,
+  maxIsoDate,
+  normalizeClearedEarningsMap,
+} from '../utils/remuneration';
 
 const ICS_SERVER = import.meta.env.VITE_ICS_SERVER_URL || null;
 
@@ -39,6 +46,86 @@ const getUser = async () => {
   return user;
 };
 
+/**
+ * Resiliently upserts one or more earnings rows to Supabase, dynamically stripping
+ * missing optional columns if the remote schema lags behind, and falling back to
+ * targeted per-row settlement updates if batch upsert fails.
+ */
+const upsertEarningsRowsWithFallback = async (rows, userId, defaultSettings = {}) => {
+  if (!Array.isArray(rows) || rows.length === 0 || !userId) return { error: null };
+
+  const stripCols = new Set(window._knownMissingEarningsCols || []);
+
+  const buildPayload = (row) => {
+    const data = row.data || row;
+    const payload = {
+      date: row.date,
+      user_id: userId,
+      r_calc: data.R_calc ?? 0,
+      e_base: data.E_base ?? 0,
+      p_base: data.P_base ?? 0,
+      p_potential: data.P_potential ?? 0,
+      d_tot: data.D_tot ?? 0,
+      m_pow: data.M_pow ?? 1,
+      new_debt: data.newDebt ?? 0,
+      amount_earned: data.R_calc ?? 0,
+      multiplier_applied: data.M_pow ?? 1,
+      total_damage: data.D_tot ?? 0,
+      negative_carryover: data.newDebt ?? 0,
+      claimed: Boolean(data.claimed ?? false),
+      amount_received: Number(data.amount_received ?? 0),
+      currency: data.currency || defaultSettings?.currency || 'INR',
+      max_daily_remuneration: data.maxDailyRemuneration || defaultSettings?.maxDailyRemuneration || 1000,
+    };
+    stripCols.forEach((col) => delete payload[col]);
+    return payload;
+  };
+
+  let lastError = null;
+  for (let attempt = 0; attempt < 6; attempt++) {
+    const payloads = rows.map(buildPayload);
+    const { error } = await supabase.from('earnings').upsert(payloads, { onConflict: 'date,user_id' });
+    if (!error) return { error: null };
+
+    lastError = error;
+    const match = error.message?.match(/Could not find the '([^']+)' column/i);
+    if (match && match[1]) {
+      const badCol = match[1];
+      if (!window._knownMissingEarningsCols) window._knownMissingEarningsCols = new Set();
+      window._knownMissingEarningsCols.add(badCol);
+      stripCols.add(badCol);
+      continue;
+    }
+
+    if (attempt === 0) {
+      stripCols.add('currency');
+      stripCols.add('max_daily_remuneration');
+    } else if (attempt === 1) {
+      ['r_calc', 'e_base', 'p_base', 'p_potential', 'd_tot', 'm_pow', 'new_debt'].forEach((c) => stripCols.add(c));
+    } else {
+      break;
+    }
+  }
+
+  // Fallback: update settlement columns per row directly in case an existing row can be updated even when upsert fails
+  let anySucceeded = false;
+  for (const row of rows) {
+    const data = row.data || row;
+    const updatePayload = {
+      claimed: Boolean(data.claimed ?? false),
+      amount_received: Number(data.amount_received ?? 0),
+    };
+    const { error: updErr } = await supabase
+      .from('earnings')
+      .update(updatePayload)
+      .eq('user_id', userId)
+      .eq('date', row.date);
+    if (!updErr) anySucceeded = true;
+  }
+
+  return anySucceeded ? { error: null } : { error: lastError };
+};
+
 // ─────────────────────────────────────────────────────────────────────────────
 
 const todayStr = () => format(new Date(), 'yyyy-MM-dd');
@@ -52,6 +139,7 @@ const useStore = create(
       tasks: {},
       coreDisciplines: [],
       earnings: {},
+      remunerationResetBefore: null,
       activeTab: 'dawn',
       duskDate: todayStr(),
       calendarToken: null,
@@ -77,6 +165,7 @@ const useStore = create(
         tasks: {},
         coreDisciplines: [],
         earnings: {},
+        remunerationResetBefore: null,
         studySessions: {},
         studyBlocks: {},
         studyPhases: {},
@@ -126,15 +215,24 @@ const useStore = create(
           return;
         }
 
-        // Clear previous user data state before fetching new user data
-        set({
-          dailyLogs: {},
-          tasks: {},
-          coreDisciplines: [],
-          earnings: {},
-          profileState: 'loading',
-          profileError: null
-        });
+        const isSwitchingUser = get().userProfile?.id && get().userProfile.id !== user.id;
+        if (isSwitchingUser) {
+          // Clear previous user data state before fetching new user data
+          set({
+            dailyLogs: {},
+            tasks: {},
+            coreDisciplines: [],
+            earnings: {},
+            remunerationResetBefore: null,
+            profileState: 'loading',
+            profileError: null
+          });
+        } else if (get().profileState !== 'loaded') {
+          set({ profileState: 'loading', profileError: null });
+        }
+
+        const prevEarnings = isSwitchingUser ? {} : (get().earnings || {});
+        const prevResetBefore = isSwitchingUser ? null : get().remunerationResetBefore;
 
         const [logsRes, tasksRes, cdRes, earnRes, profileRes] = await Promise.all([
           supabase.from('daily_logs').select('*').eq('user_id', user.id),
@@ -224,7 +322,7 @@ const useStore = create(
 
         const existingDailyLogs = get().dailyLogs || {};
         const dailyLogs = { ...existingDailyLogs };
-        logsRes.data.forEach(log => {
+        (logsRes.data || []).forEach(log => {
           const localLog = existingDailyLogs[log.date];
           const serverTime = new Date(log.created_at || 0).getTime();
           const localTime = new Date(localLog?.updatedAt || localLog?.createdAt || 0).getTime();
@@ -265,7 +363,7 @@ const useStore = create(
         });
 
         const tasks = {};
-        tasksRes.data.forEach(t => {
+        (tasksRes.data || []).forEach(t => {
           const dKey = t.log_date || 'unassigned';
           if (!tasks[dKey]) tasks[dKey] = [];
 
@@ -318,17 +416,62 @@ const useStore = create(
           });
         });
 
-        const earnings = {};
-        earnRes.data.forEach(e => {
-          earnings[e.date] = {
-            R_calc: e.r_calc, E_base: e.e_base, P_base: e.p_base,
-            P_potential: e.p_potential, D_tot: e.d_tot, M_pow: e.m_pow,
-            newDebt: e.new_debt, claimed: e.claimed,
-            amount_received: e.amount_received || 0,
-            currency: e.currency || 'INR',
-            maxDailyRemuneration: e.max_daily_remuneration != null ? Number(e.max_daily_remuneration) : 1000,
+        const serverResetBefore = user.user_metadata?.remuneration_reset_before || null;
+        const effectiveResetBefore = maxIsoDate(prevResetBefore, serverResetBefore);
+        if (effectiveResetBefore && effectiveResetBefore !== serverResetBefore) {
+          supabase.auth.updateUser({ data: { remuneration_reset_before: effectiveResetBefore } }).catch(() => {});
+        }
+
+        const rowsToRepairInDb = [];
+        let earnings = {};
+        if (earnRes.error) {
+          earnings = normalizeClearedEarningsMap(prevEarnings, effectiveResetBefore).earnings;
+        } else {
+          (earnRes.data || []).forEach(e => {
+            const localE = prevEarnings[e.date];
+            const rCalc = Number(e.r_calc ?? e.amount_earned ?? 0);
+            const serverReceived = Number(e.amount_received || 0);
+            const isCleared = Boolean(e.claimed) || Boolean(localE?.claimed) || isDateClearedByReset(e.date, effectiveResetBefore);
+
+            let amountReceived;
+            if (isCleared) {
+              amountReceived = rCalc;
+            } else if (localE?.settledAt) {
+              amountReceived = Number(localE.amount_received || 0);
+            } else {
+              amountReceived = serverReceived;
+            }
+
+            earnings[e.date] = {
+              R_calc: rCalc,
+              E_base: e.e_base ?? 0,
+              P_base: e.p_base ?? 0,
+              P_potential: e.p_potential ?? 0,
+              D_tot: e.d_tot ?? e.total_damage ?? 0,
+              M_pow: e.m_pow ?? e.multiplier_applied ?? 1,
+              newDebt: e.new_debt ?? e.negative_carryover ?? 0,
+              claimed: isCleared,
+              amount_received: amountReceived,
+              currency: e.currency || 'INR',
+              maxDailyRemuneration: e.max_daily_remuneration != null ? Number(e.max_daily_remuneration) : 1000,
+              ...(localE?.settledAt ? { settledAt: localE.settledAt } : {}),
+            };
+
+            if (isCleared && (e.claimed !== true || Math.abs(serverReceived - rCalc) > 0.01)) {
+              rowsToRepairInDb.push({ date: e.date, data: earnings[e.date] });
+            }
+          });
+        }
+
+        if (rowsToRepairInDb.length > 0) {
+          const settingsSnapshot = {
+            currency: profileRes.data?.currency || get().settings?.currency || 'INR',
+            maxDailyRemuneration: profileRes.data?.max_daily_remuneration != null
+              ? Number(profileRes.data.max_daily_remuneration)
+              : (get().settings?.maxDailyRemuneration || 1000),
           };
-        });
+          upsertEarningsRowsWithFallback(rowsToRepairInDb, user.id, settingsSnapshot).catch(() => {});
+        }
 
         // Merge locally injected tasks that might not have reached Supabase yet
         const existingTasks = get().tasks;
@@ -373,6 +516,7 @@ const useStore = create(
           tasks: mergedTasks,
           coreDisciplines: coreDiscList,
           earnings,
+          remunerationResetBefore: effectiveResetBefore,
           calendarToken,
           settings: { currency: userCurrency, maxDailyRemuneration: userMaxDaily }
         });
@@ -703,59 +847,17 @@ const useStore = create(
         try {
           const user = await getUser();
           if (!user) return;
-          const { settings } = get();
+          const { settings, remunerationResetBefore } = get();
+          const existingLocal = get().earnings?.[date];
+          const isCleared = Boolean(earningsData.claimed) || Boolean(existingLocal?.claimed) || isDateClearedByReset(date, remunerationResetBefore);
 
-          let payload = {
-            date, user_id: user.id,
-            r_calc: earningsData.R_calc ?? 0,
-            e_base: earningsData.E_base ?? 0,
-            p_base: earningsData.P_base ?? 0,
-            p_potential: earningsData.P_potential ?? 0,
-            d_tot: earningsData.D_tot ?? 0,
-            m_pow: earningsData.M_pow ?? 1,
-            new_debt: earningsData.newDebt ?? 0,
-            amount_earned: earningsData.R_calc ?? 0,
-            multiplier_applied: earningsData.M_pow ?? 1,
-            total_damage: earningsData.D_tot ?? 0,
-            negative_carryover: earningsData.newDebt ?? 0,
-            claimed: earningsData.claimed ?? false,
-            amount_received: earningsData.amount_received ?? 0,
-            currency: earningsData.currency || settings?.currency || 'INR',
-            max_daily_remuneration: earningsData.maxDailyRemuneration || settings?.maxDailyRemuneration || 1000,
+          const safeData = {
+            ...earningsData,
+            claimed: isCleared,
+            amount_received: isCleared ? Number(earningsData.R_calc ?? 0) : Number(earningsData.amount_received ?? 0),
           };
 
-          window._knownMissingEarningsCols?.forEach((col) => {
-            delete payload[col];
-          });
-
-          for (let attempt = 0; attempt < 5; attempt++) {
-            const { error } = await supabase.from('earnings').upsert(payload, { onConflict: 'date,user_id' });
-            if (!error) break;
-
-            const match = error.message?.match(/Could not find the '([^']+)' column/i);
-            if (match && match[1]) {
-              const badCol = match[1];
-              if (!window._knownMissingEarningsCols) window._knownMissingEarningsCols = new Set();
-              window._knownMissingEarningsCols.add(badCol);
-              delete payload[badCol];
-              continue;
-            }
-
-            if (attempt === 0) {
-              delete payload.currency;
-              delete payload.max_daily_remuneration;
-            } else if (attempt === 1) {
-              delete payload.r_calc;
-              delete payload.e_base;
-              delete payload.p_base;
-              delete payload.p_potential;
-              delete payload.d_tot;
-              delete payload.m_pow;
-              delete payload.new_debt;
-            } else {
-              break;
-            }
-          }
+          await upsertEarningsRowsWithFallback([{ date, data: safeData }], user.id, settings);
         } catch (err) {
           console.error('syncEarnings exception:', err);
         }
@@ -1303,6 +1405,9 @@ const useStore = create(
 
         set((state) => {
           const existingEarn = state.earnings[date] ?? {};
+          const isCleared = Boolean(existingEarn.claimed) || isDateClearedByReset(date, state.remunerationResetBefore);
+          const expectedReceived = isCleared ? result.R_calc : (existingEarn.amount_received ?? 0);
+
           // Optimization: skip updating if values are already correct
           if (
             existingEarn.R_calc === result.R_calc &&
@@ -1310,7 +1415,9 @@ const useStore = create(
             existingEarn.E_base === result.E_base &&
             existingEarn.M_pow === result.M_pow &&
             existingEarn.maxDailyRemuneration === dayMaxDaily &&
-            existingEarn.currency === dayCurrency
+            existingEarn.currency === dayCurrency &&
+            Boolean(existingEarn.claimed) === isCleared &&
+            Math.abs(Number(existingEarn.amount_received ?? 0) - Number(expectedReceived)) <= 0.01
           ) {
             return {};
           }
@@ -1318,8 +1425,9 @@ const useStore = create(
             ...result,
             maxDailyRemuneration: dayMaxDaily,
             currency: dayCurrency,
-            claimed: existingEarn.claimed ?? false,
-            amount_received: existingEarn.amount_received ?? 0,
+            claimed: isCleared,
+            amount_received: expectedReceived,
+            ...(existingEarn.settledAt ? { settledAt: existingEarn.settledAt } : {}),
           };
           get().syncEarningsToSupabase(date, updated);
           return { earnings: { ...state.earnings, [date]: updated } };
@@ -1399,69 +1507,57 @@ const useStore = create(
 
       // ── Pending Remuneration (F2.1) ───────────────────────────────────────────
       getPendingRemuneration: () => {
-        const { earnings } = get();
+        const { earnings, remunerationResetBefore } = get();
         const today = format(new Date(), 'yyyy-MM-dd');
-        const pendingDays = Object.entries(earnings)
-          // Include both positive and negative unpaid balances
-          .filter(([date, data]) => {
-            if (date >= today) return false;
-            const rCalc = parseFloat(data.R_calc || 0);
-            const received = parseFloat(data.amount_received || 0);
-            return Math.abs(rCalc - received) > 0.01;
-          })
-          .sort(([aDate], [bDate]) => (aDate < bDate ? -1 : 1));
-        
-        const totalPending = pendingDays.reduce((sum, [_, data]) => {
-          const rCalc = parseFloat(data.R_calc || 0);
-          const received = parseFloat(data.amount_received || 0);
-          return sum + (rCalc - received);
-        }, 0);
-        return { totalPending, pendingDays };
+        return computePendingRemuneration(earnings, today, remunerationResetBefore);
       },
 
       resetPendingBalance: async () => {
         const user = await getUser();
-        if (!user) return;
-
+        const resetBefore = todayStr();
+        const effectiveResetBefore = maxIsoDate(get().remunerationResetBefore, resetBefore);
         const { pendingDays } = get().getPendingRemuneration();
-        if (pendingDays.length === 0) return;
+        const allEarnings = get().earnings || {};
 
+        const daysToReset = new Map(pendingDays);
+        Object.entries(allEarnings).forEach(([date, data]) => {
+          if (date < effectiveResetBefore && data && !data.claimed) {
+            daysToReset.set(date, data);
+          }
+        });
+
+        const nowIso = new Date().toISOString();
         const localUpdates = {};
-        const dbUpdates = [];
+        const dbRows = [];
 
-        for (const [date, data] of pendingDays) {
-          const rCalc = parseFloat(data.R_calc || 0);
-          localUpdates[date] = { claimed: true, amount_received: rCalc };
-
-          dbUpdates.push({
-            date,
-            user_id: user.id,
-            r_calc:            data.R_calc        || 0,
-            e_base:            data.E_base        || 0,
-            p_base:            data.P_base        || 0,
-            p_potential:       data.P_potential   || 0,
-            d_tot:             data.D_tot         || 0,
-            m_pow:             data.M_pow         || 1,
-            new_debt:          data.newDebt       || 0,
-            amount_earned:     data.R_calc        || 0,
-            multiplier_applied:data.M_pow         || 1,
-            total_damage:      data.D_tot         || 0,
-            negative_carryover:data.newDebt       || 0,
-            claimed:           true,
-            amount_received:   rCalc,
-          });
+        for (const [date, data] of daysToReset.entries()) {
+          const rCalc = parseFloat(data?.R_calc || 0);
+          const mergedData = {
+            ...data,
+            R_calc: rCalc,
+            claimed: true,
+            amount_received: rCalc,
+            settledAt: nowIso,
+          };
+          localUpdates[date] = mergedData;
+          dbRows.push({ date, data: mergedData });
         }
 
-        if (dbUpdates.length === 0) return;
+        if (user) {
+          const [earningsRes, authRes] = await Promise.all([
+            dbRows.length > 0
+              ? upsertEarningsRowsWithFallback(dbRows, user.id, get().settings)
+              : Promise.resolve({ error: null }),
+            supabase.auth.updateUser({
+              data: { remuneration_reset_before: effectiveResetBefore },
+            }).catch((err) => ({ error: err })),
+          ]);
 
-        const { error } = await supabase
-          .from('earnings')
-          .upsert(dbUpdates, { onConflict: 'date,user_id' });
-
-        if (error) {
-          console.error('resetPendingBalance DB error:', error);
-          alert('Failed to reset balance: ' + error.message);
-          return;
+          if (earningsRes?.error && authRes?.error) {
+            console.error('resetPendingBalance DB error:', earningsRes.error);
+            alert('Failed to reset balance: ' + earningsRes.error.message);
+            return;
+          }
         }
 
         set((state) => {
@@ -1469,7 +1565,10 @@ const useStore = create(
           Object.entries(localUpdates).forEach(([d, up]) => {
             newEarnings[d] = { ...(newEarnings[d] || {}), ...up };
           });
-          return { earnings: newEarnings };
+          return {
+            earnings: newEarnings,
+            remunerationResetBefore: effectiveResetBefore,
+          };
         });
       },
 
@@ -1478,20 +1577,20 @@ const useStore = create(
         if (!user) return;
 
         const { totalPending, pendingDays } = get().getPendingRemuneration();
-
         if (pendingDays.length === 0) return;
 
         let remaining = Math.max(0, amountReceived || 0);
         const settlingAll = Math.abs(remaining - totalPending) < 0.01 || totalPending <= 0;
-        
+        const nowIso = new Date().toISOString();
+
         const localUpdates = {};
-        const dbUpdates = [];
+        const dbRows = [];
 
         for (const [date, data] of pendingDays) {
           const alreadyReceived = parseFloat(data.amount_received || 0);
           const rCalc = parseFloat(data.R_calc || 0);
           const dueForDay = rCalc - alreadyReceived;
-          
+
           let applying = 0;
           let nowClaimed = false;
           let newReceived = alreadyReceived;
@@ -1509,40 +1608,31 @@ const useStore = create(
             remaining -= applying;
           }
 
-          localUpdates[date] = { claimed: nowClaimed, amount_received: newReceived };
-
-          // Include ALL required DB columns with null guards to prevent upsert failures
-          dbUpdates.push({
-            date,
-            user_id: user.id,
-            r_calc:            data.R_calc        || 0,
-            e_base:            data.E_base        || 0,
-            p_base:            data.P_base        || 0,
-            p_potential:       data.P_potential   || 0,
-            d_tot:             data.D_tot         || 0,
-            m_pow:             data.M_pow         || 1,
-            new_debt:          data.newDebt       || 0,
-            // Legacy columns (also NOT NULL in schema)
-            amount_earned:     data.R_calc        || 0,
-            multiplier_applied:data.M_pow         || 1,
-            total_damage:      data.D_tot         || 0,
-            negative_carryover:data.newDebt       || 0,
-            claimed:           nowClaimed,
-            amount_received:   newReceived,
-          });
+          const updatedDay = {
+            ...data,
+            R_calc: rCalc,
+            claimed: nowClaimed,
+            amount_received: newReceived,
+            settledAt: nowIso,
+          };
+          localUpdates[date] = { claimed: nowClaimed, amount_received: newReceived, settledAt: nowIso };
+          dbRows.push({ date, data: updatedDay });
         }
 
-        if (dbUpdates.length === 0) return;
+        if (dbRows.length === 0) return;
 
-        // Save to DB first — use explicit onConflict so it always UPDATEs the right row
-        const { error } = await supabase
-          .from('earnings')
-          .upsert(dbUpdates, { onConflict: 'date,user_id' });
+        const { error } = await upsertEarningsRowsWithFallback(dbRows, user.id, get().settings);
 
         if (error) {
           console.error('settleUp DB error:', error);
           alert('Failed to save settlement: ' + error.message);
           return;
+        }
+
+        let nextResetBefore = get().remunerationResetBefore;
+        if (settlingAll && totalPending <= 0) {
+          nextResetBefore = maxIsoDate(nextResetBefore, todayStr());
+          supabase.auth.updateUser({ data: { remuneration_reset_before: nextResetBefore } }).catch(() => {});
         }
 
         // Only update local state after DB confirms success
@@ -1551,7 +1641,10 @@ const useStore = create(
           Object.entries(localUpdates).forEach(([date, updates]) => {
             newEarnings[date] = { ...newEarnings[date], ...updates };
           });
-          return { earnings: newEarnings };
+          return {
+            earnings: newEarnings,
+            remunerationResetBefore: nextResetBefore,
+          };
         });
       },
     }),
@@ -1559,28 +1652,36 @@ const useStore = create(
       name: 'stronger-storage',
       storage: createJSONStorage(() => localStorage),
       onRehydrateStorage: () => (state) => {
-        if (!state || !state.tasks) return;
-        let changed = false;
-        const newTasks = {};
-        for (const [k, list] of Object.entries(state.tasks)) {
-          if (!Array.isArray(list)) {
-            newTasks[k] = list;
-            continue;
-          }
-          newTasks[k] = list.map((t) => {
-            if (!t) return t;
-            const newImp = sanitizeBinaryLevel(t.importance);
-            const newUrg = sanitizeBinaryLevel(t.urgency);
-            const newPri = sanitizeBinaryLevel(t.priority);
-            if (t.importance !== newImp || t.urgency !== newUrg || t.priority !== newPri) {
-              changed = true;
-              return { ...t, importance: newImp, urgency: newUrg, priority: newPri };
+        if (!state) return;
+        if (state.tasks) {
+          let changed = false;
+          const newTasks = {};
+          for (const [k, list] of Object.entries(state.tasks)) {
+            if (!Array.isArray(list)) {
+              newTasks[k] = list;
+              continue;
             }
-            return t;
-          });
+            newTasks[k] = list.map((t) => {
+              if (!t) return t;
+              const newImp = sanitizeBinaryLevel(t.importance);
+              const newUrg = sanitizeBinaryLevel(t.urgency);
+              const newPri = sanitizeBinaryLevel(t.priority);
+              if (t.importance !== newImp || t.urgency !== newUrg || t.priority !== newPri) {
+                changed = true;
+                return { ...t, importance: newImp, urgency: newUrg, priority: newPri };
+              }
+              return t;
+            });
+          }
+          if (changed) {
+            state.tasks = newTasks;
+          }
         }
-        if (changed) {
-          state.tasks = newTasks;
+        if (state.earnings) {
+          const normalized = normalizeClearedEarningsMap(state.earnings, state.remunerationResetBefore);
+          if (normalized.changed) {
+            state.earnings = normalized.earnings;
+          }
         }
       },
     }

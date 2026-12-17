@@ -33,6 +33,7 @@ export default function ChronicleGrid() {
   const searchResults = searchQuery.trim() ? searchEntries(searchQuery) : [];
   const dailyLogs = useStore((s) => s.dailyLogs);
   const earnings = useStore((s) => s.earnings);
+  const remunerationResetBefore = useStore((s) => s.remunerationResetBefore);
   const setActiveTab = useStore((s) => s.setActiveTab);
   const setDuskDate = useStore((s) => s.setDuskDate);
   const getEarningsHistory = useStore((s) => s.getEarningsHistory);
